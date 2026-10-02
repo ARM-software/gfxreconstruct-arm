@@ -110,16 +110,7 @@ const char kSerializeComputeAndTransfer[]           = "--serialize-compute-and-t
 const char kOmitNullHardwareBuffersShortOption[]    = "--onhb";
 const char kOmitNullHardwareBuffersLongOption[]     = "--omit-null-hardware-buffers";
 
-// Arm specific
-const char kBlackholeOption[]                    = "--blackhole";
-const char kOmitAllHardwareBuffersShortOption[]  = "--oahb";
-const char kOmitAllHardwareBuffersLongOption[]   = "--omit-all-hardware-buffers";
-const char kColorspaceFallbackAliasOption[]      = "--colorspace-fallback";
-const char kUseExtFrameBoundaryOption[]          = "--use-ext-frame-boundary";
-const char kDisableSubpassFusionShortOption[]    = "--dsf";
-const char kDisableSubpassFusionLongOption[]     = "--disable-subpass-fusion";
-const char kMarkingLayersArgument[]              = "--marking-layers";
-
+const char kPresentModeAuto[]        = "auto";
 const char kPresentModeCapture[]     = "capture";
 const char kPresentModeImmediate[]   = "immediate";
 const char kPresentModeMailbox[]     = "mailbox";
@@ -128,8 +119,19 @@ const char kPresentModeFifoRelaxed[] = "fifo_relaxed";
 
 // The closed sets of accepted values, in the order that the usage text lists them.
 const std::vector<std::string> kPresentModeValues = {
-    kPresentModeCapture, kPresentModeImmediate, kPresentModeMailbox, kPresentModeFifo, kPresentModeFifoRelaxed
+    kPresentModeAuto,    kPresentModeCapture, kPresentModeImmediate,
+    kPresentModeMailbox, kPresentModeFifo,    kPresentModeFifoRelaxed
 };
+
+// Arm specific
+const char kBlackholeOption[]                   = "--blackhole";
+const char kOmitAllHardwareBuffersShortOption[] = "--oahb";
+const char kOmitAllHardwareBuffersLongOption[]  = "--omit-all-hardware-buffers";
+const char kColorspaceFallbackAliasOption[]     = "--colorspace-fallback";
+const char kUseExtFrameBoundaryOption[]         = "--use-ext-frame-boundary";
+const char kDisableSubpassFusionShortOption[]   = "--dsf";
+const char kDisableSubpassFusionLongOption[]    = "--disable-subpass-fusion";
+const char kMarkingLayersArgument[]             = "--marking-layers";
 
 static void CheckActiveLayers(const std::string& list)
 {
@@ -286,7 +288,11 @@ GetVulkanReplayOptions(const gfxrecon::util::ArgumentParser&           arg_parse
     }
 
     auto present_mode_option = arg_parser.GetArgumentValue(kPresentModeOption);
-    if (gfxrecon::util::platform::StringCompareNoCase(kPresentModeCapture, present_mode_option.c_str()) == 0)
+    if (gfxrecon::util::platform::StringCompareNoCase(kPresentModeAuto, present_mode_option.c_str()) == 0)
+    {
+        replay_options.present_mode_option = gfxrecon::util::PresentModeOption::kAuto;
+    }
+    else if (gfxrecon::util::platform::StringCompareNoCase(kPresentModeCapture, present_mode_option.c_str()) == 0)
     {
         replay_options.present_mode_option = gfxrecon::util::PresentModeOption::kCapture;
     }
@@ -491,7 +497,7 @@ GetVulkanReplayOptions(const gfxrecon::util::ArgumentParser&           arg_parse
         replay_options.blackhole = true;
     }
 
-    replay_options.omit_all_hardware_buffers  = arg_parser.IsOptionSet(kOmitAllHardwareBuffersShortOption);
+    replay_options.omit_all_hardware_buffers = arg_parser.IsOptionSet(kOmitAllHardwareBuffersShortOption);
 
     if (arg_parser.IsOptionSet(kUseExtFrameBoundaryOption))
     {
@@ -550,7 +556,10 @@ std::vector<util::FeatureOptionDesc> ReplayVulkanFeature::GetOptionDescs() const
                kSurfaceIndexArgument },
              { "<mode>",
                { "Set the VkPresentModeKHR of the swapchain.",
-                 "    capture       The present mode from capture time.",
+                 "    auto          The present mode used at capture time if supported by",
+                 "                  the replay device. VK_PRESENT_MODE_FIFO_KHR if not.",
+                 "                  (default)",
+                 "    capture       The present mode used at capture time.",
                  "    immediate     VK_PRESENT_MODE_IMMEDIATE_KHR",
                  "    mailbox       VK_PRESENT_MODE_MAILBOX_KHR",
                  "    fifo          VK_PRESENT_MODE_FIFO_KHR",
