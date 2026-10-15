@@ -77,11 +77,7 @@ class VulkanRayTracingModifier : public util::VulkanModifierBase
     void
     ProcessSetOpaqueAddressCommand(format::HandleId device_id, format::HandleId object_id, uint64_t address) override;
 
-    void ProcessFrameEndMarker(uint64_t frame_number) override
-    {
-        command_buffers_with_compute_.clear();
-        transfer_ranges_.clear();
-    }
+    void ProcessFrameEndMarker(uint64_t frame_number) override { transfer_ranges_.clear(); }
 
     void ProcessVulkanBuildAccelerationStructuresCommand(
         format::HandleId                                                           device_id,
@@ -151,6 +147,21 @@ class VulkanRayTracingModifier : public util::VulkanModifierBase
     void Process_vkCreateGraphicsPipelines(const ApiCallInfo& call_info, args::CreateGraphicsPipelines& args) override;
 
     void Process_vkCreateComputePipelines(const ApiCallInfo& call_info, args::CreateComputePipelines& args) override;
+
+    void Process_vkCreateDataGraphPipelinesARM(const ApiCallInfo&                 call_info,
+                                               args::CreateDataGraphPipelinesARM& args) override;
+
+    void Process_vkCreateDataGraphPipelineSessionARM(const ApiCallInfo&                       call_info,
+                                                     args::CreateDataGraphPipelineSessionARM& args) override;
+
+    void Process_vkDestroyDataGraphPipelineSessionARM(const ApiCallInfo&                        call_info,
+                                                      args::DestroyDataGraphPipelineSessionARM& args) override;
+
+    void Process_vkCmdDispatchDataGraphARM(const ApiCallInfo& call_info, args::CmdDispatchDataGraphARM& args) override;
+
+    void Process_vkCreateShaderModule(const ApiCallInfo& call_info, args::CreateShaderModule& args) override;
+
+    void Process_vkDestroyShaderModule(const ApiCallInfo& call_info, args::DestroyShaderModule& args) override;
 
     void Process_vkCreateRayTracingPipelinesKHR(const ApiCallInfo&                  call_info,
                                                 args::CreateRayTracingPipelinesKHR& args) override;
@@ -306,6 +317,7 @@ class VulkanRayTracingModifier : public util::VulkanModifierBase
         format::HandleId handle{ format::kNullHandleId };
         uint64_t         creation_index{ 0 };
         uint64_t         destruction_index{ std::numeric_limits<uint64_t>::max() };
+        bool             uses_buffer_device_address{ false };
     };
 
     struct CommandBufferInfo
@@ -356,15 +368,17 @@ class VulkanRayTracingModifier : public util::VulkanModifierBase
     // -----acceleration structure device address-----set of unique handle ids
     std::unordered_map<uint64_t, std::unordered_set<format::HandleId>> acceleration_structure_device_addresses_;
 
-    std::unordered_map<format::HandleId, PipelineInfo> pipelines_;
+    std::unordered_map<format::HandleId, PipelineInfo>     pipelines_;
+    std::unordered_map<format::HandleId, bool>             shader_modules_with_buffer_device_address_;
+    std::unordered_map<format::HandleId, format::HandleId> data_graph_session_pipelines_;
 
     // -----pipeline handle-----group index-----SGH location info
     std::unordered_map<uint64_t, std::vector<format::ShaderHandleLocationInfo>> shader_group_handle_entries_;
 
     // All command buffer entries
     std::unordered_map<format::HandleId, CommandBufferInfo> command_buffer_entries_;
-    // Command buffers in which binding of compute pipeline ocurred
-    std::unordered_set<format::HandleId> command_buffers_with_compute_;
+    // Command buffers that dispatch a shader using physical storage buffer addresses.
+    std::unordered_set<format::HandleId> command_buffers_with_address_shader_use_;
 
     // Fill memory indices, we reset them per vkQueueSubmit so we can tie them later
     std::vector<uint64_t> fill_memory_indices_per_submit_;
@@ -382,6 +396,11 @@ class VulkanRayTracingModifier : public util::VulkanModifierBase
     bool skip_address_replacement{ false };
 
     bool HeuristicCheck(format::HandleId command_buffer);
+
+    bool ShaderStageUsesBufferDeviceAddress(const Decoded_VkPipelineShaderStageCreateInfo& stage,
+                                            const VkPipelineShaderStageCreateInfo&         info) const;
+
+    bool PipelineLibrariesUseBufferDeviceAddress(const Decoded_VkPipelineLibraryCreateInfoKHR* libraries) const;
 
     void EncodeVkGetAccelerationStructureBuildSizesKHR(format::HandleId device, AccelerationStructureBuildInfo& info);
 };

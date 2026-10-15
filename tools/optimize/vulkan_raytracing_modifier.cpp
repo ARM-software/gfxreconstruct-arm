@@ -44,9 +44,41 @@
 #include "encode/parameter_buffer.h"
 #include "encode/struct_pointer_encoder.h"
 #include "graphics/vulkan_struct_get_pnext.h"
+#include "spirv/unified1/spirv.hpp"
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
+
+namespace
+{
+bool ShaderUsesBufferDeviceAddress(const VkShaderModuleCreateInfo& info)
+{
+    if (info.pCode == nullptr || info.codeSize < 5 * sizeof(uint32_t) || info.codeSize % sizeof(uint32_t) != 0 ||
+        info.pCode[0] != spv::MagicNumber)
+    {
+        return false;
+    }
+
+    const size_t word_count = info.codeSize / sizeof(uint32_t);
+    for (size_t offset = 5; offset < word_count;)
+    {
+        const uint32_t word_count_in_instruction = info.pCode[offset] >> 16;
+        if (word_count_in_instruction == 0 || word_count_in_instruction > word_count - offset)
+        {
+            return false;
+        }
+
+        if ((info.pCode[offset] & 0xffffu) == spv::OpCapability && word_count_in_instruction >= 2 &&
+            info.pCode[offset + 1] == spv::CapabilityPhysicalStorageBufferAddresses)
+        {
+            return true;
+        }
+
+        offset += word_count_in_instruction;
+    }
+    return false;
+}
+} // namespace
 
 VulkanRayTracingModifier::VulkanRayTracingModifier(const VulkanOptimizationOptions& options) : options_(options){};
 
@@ -146,19 +178,12 @@ void VulkanRayTracingModifier::Process_vkGetAccelerationStructureDeviceAddressKH
 
     acceleration_structure_entries_[as_id].device_address = args.result;
 
-    if (acceleration_structure_entries_.find(as_id) != acceleration_structure_entries_.end())
+    const auto ranges = buffer_device_address_ranges_.contains(args.result);
+    for (const auto& range : ranges)
     {
-        for (;;)
+        if (range.interval.first == args.result)
         {
-            const auto ranges = buffer_device_address_ranges_.contains(args.result);
-            const auto range  = std::find_if(ranges.begin(), ranges.end(), [address = args.result](const auto& entry) {
-                return entry.interval.first == address;
-            });
-            if (range == ranges.end())
-            {
-                break;
-            }
-            buffer_device_address_ranges_.erase(range->interval);
+            buffer_device_address_ranges_.erase(range.interval);
         }
     }
 }
@@ -557,11 +582,14 @@ void VulkanRayTracingModifier::ProcessInitBufferCommand(format::HandleId device_
         init_buffer_object.shader_handle_locations = shader_handle_locations;
     }
 
-    // Here only find as device address values inside data
-    auto as_address_locations = GetAccelerationStructureDeviceAddressesInFillMemory(data, data_size);
+    auto as_address_locations     = GetAccelerationStructureDeviceAddressesInFillMemory(data, data_size);
+    auto buffer_address_locations = GetBufferDeviceAddressesInFillMemory(as_address_locations, data, data_size);
     if (as_address_locations.size())
     {
         init_buffer_object.device_address_locations = as_address_locations;
+        init_buffer_object.device_address_locations.insert(init_buffer_object.device_address_locations.end(),
+                                                           buffer_address_locations.begin(),
+                                                           buffer_address_locations.end());
     }
 
     if (shader_handle_locations.size() || as_address_locations.size())
@@ -1404,10 +1432,150 @@ void VulkanRayTracingModifier::Process_vkCreateComputePipelines(const ApiCallInf
         return;
     }
 
+    const auto* create_info = args.pCreateInfos.GetMetaStructPointer();
+    const auto* infos       = args.pCreateInfos.GetPointer();
     for (uint32_t i = 0; i < args.createInfoCount; i++)
     {
         format::HandleId handle = args.pPipelines.GetPointer()[i];
-        pipelines_[handle]      = PipelineInfo{ handle, call_info.index, std::numeric_limits<uint64_t>::max() };
+        if (handle == format::kNullHandleId)
+        {
+            continue;
+        }
+        const bool uses_address = ShaderStageUsesBufferDeviceAddress(*create_info[i].stage, infos[i].stage);
+        pipelines_[handle] =
+            PipelineInfo{ handle, call_info.index, std::numeric_limits<uint64_t>::max(), uses_address };
+    }
+}
+
+bool VulkanRayTracingModifier::ShaderStageUsesBufferDeviceAddress(const Decoded_VkPipelineShaderStageCreateInfo& stage,
+                                                                  const VkPipelineShaderStageCreateInfo& info) const
+{
+    if (const auto* inline_module = graphics::vulkan_struct_get_pnext<VkShaderModuleCreateInfo>(&info))
+    {
+        return ShaderUsesBufferDeviceAddress(*inline_module);
+    }
+
+    const auto shader = shader_modules_with_buffer_device_address_.find(stage.module);
+    return shader != shader_modules_with_buffer_device_address_.end() && shader->second;
+}
+
+bool VulkanRayTracingModifier::PipelineLibrariesUseBufferDeviceAddress(
+    const Decoded_VkPipelineLibraryCreateInfoKHR* libraries) const
+{
+    if (libraries == nullptr)
+    {
+        return false;
+    }
+
+    const auto* info = libraries->decoded_value;
+    for (uint32_t i = 0; i < info->libraryCount; ++i)
+    {
+        const auto pipeline = pipelines_.find(libraries->pLibraries.GetPointer()[i]);
+        if (pipeline != pipelines_.end() && pipeline->second.uses_buffer_device_address)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void VulkanRayTracingModifier::Process_vkCreateDataGraphPipelinesARM(const ApiCallInfo&                 call_info,
+                                                                     args::CreateDataGraphPipelinesARM& args)
+{
+    if (IsModificationPass())
+    {
+        return;
+    }
+
+    const auto* infos      = args.pCreateInfos.GetPointer();
+    const auto* meta_infos = args.pCreateInfos.GetMetaStructPointer();
+    for (uint32_t i = 0; i < args.createInfoCount; ++i)
+    {
+        const format::HandleId handle = args.pPipelines.GetPointer()[i];
+        if (handle == format::kNullHandleId)
+        {
+            continue;
+        }
+
+        bool uses_address = false;
+        if (const auto* inline_module = graphics::vulkan_struct_get_pnext<VkShaderModuleCreateInfo>(&infos[i]))
+        {
+            uses_address = ShaderUsesBufferDeviceAddress(*inline_module);
+        }
+        else if (const auto* module_info =
+                     GetPNextMetaStruct<Decoded_VkDataGraphPipelineShaderModuleCreateInfoARM>(meta_infos[i].pNext))
+        {
+            const auto shader = shader_modules_with_buffer_device_address_.find(module_info->module);
+            uses_address      = shader != shader_modules_with_buffer_device_address_.end() && shader->second;
+        }
+        pipelines_[handle] =
+            PipelineInfo{ handle, call_info.index, std::numeric_limits<uint64_t>::max(), uses_address };
+    }
+}
+
+void VulkanRayTracingModifier::Process_vkCreateDataGraphPipelineSessionARM(
+    const ApiCallInfo& call_info, args::CreateDataGraphPipelineSessionARM& args)
+{
+    if (!IsModificationPass())
+    {
+        const format::HandleId session = *args.pSession.GetPointer();
+        if (session != format::kNullHandleId)
+        {
+            data_graph_session_pipelines_[session] = args.pCreateInfo.GetMetaStructPointer()->dataGraphPipeline;
+        }
+    }
+}
+
+void VulkanRayTracingModifier::Process_vkDestroyDataGraphPipelineSessionARM(
+    const ApiCallInfo& call_info, args::DestroyDataGraphPipelineSessionARM& args)
+{
+    if (!IsModificationPass())
+    {
+        data_graph_session_pipelines_.erase(args.session);
+    }
+}
+
+void VulkanRayTracingModifier::Process_vkCmdDispatchDataGraphARM(const ApiCallInfo&             call_info,
+                                                                 args::CmdDispatchDataGraphARM& args)
+{
+    if (IsModificationPass())
+    {
+        return;
+    }
+
+    const auto session = data_graph_session_pipelines_.find(args.session);
+    if (session != data_graph_session_pipelines_.end())
+    {
+        const auto pipeline = pipelines_.find(session->second);
+        if (pipeline != pipelines_.end() && pipeline->second.uses_buffer_device_address)
+        {
+            command_buffers_with_address_shader_use_.insert(args.commandBuffer);
+        }
+    }
+}
+
+void VulkanRayTracingModifier::Process_vkCreateShaderModule(const ApiCallInfo&        call_info,
+                                                            args::CreateShaderModule& args)
+{
+    if (IsModificationPass())
+    {
+        return;
+    }
+
+    const format::HandleId module = *args.pShaderModule.GetPointer();
+    if (module != format::kNullHandleId)
+    {
+        shader_modules_with_buffer_device_address_[module] =
+            ShaderUsesBufferDeviceAddress(*args.pCreateInfo.GetPointer());
+    }
+}
+
+void VulkanRayTracingModifier::Process_vkDestroyShaderModule(const ApiCallInfo&         call_info,
+                                                             args::DestroyShaderModule& args)
+{
+    if (!IsModificationPass())
+    {
+        shader_modules_with_buffer_device_address_.erase(args.shaderModule);
     }
 }
 
@@ -1437,6 +1605,7 @@ void VulkanRayTracingModifier::Process_vkBeginCommandBuffer(const ApiCallInfo&  
 
     const VkCommandBufferBeginInfo* begin_info            = args.pBeginInfo.GetPointer();
     command_buffer_entries_.at(args.commandBuffer).usage_ = begin_info->flags;
+    command_buffers_with_address_shader_use_.erase(args.commandBuffer);
 }
 
 void VulkanRayTracingModifier::Process_vkCmdBindPipeline(const ApiCallInfo& call_info, args::CmdBindPipeline& args)
@@ -1446,9 +1615,11 @@ void VulkanRayTracingModifier::Process_vkCmdBindPipeline(const ApiCallInfo& call
         return;
     }
 
-    if (args.pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
+    const auto pipeline = pipelines_.find(args.pipeline);
+    if (pipeline != pipelines_.end() && pipeline->second.uses_buffer_device_address)
     {
-        command_buffers_with_compute_.insert(args.commandBuffer);
+        // Draw and trace commands have many variants, so a bind is a conservative signal here.
+        command_buffers_with_address_shader_use_.insert(args.commandBuffer);
     }
 }
 
@@ -1612,6 +1783,10 @@ void VulkanRayTracingModifier::Process_vkCmdExecuteCommands(const ApiCallInfo&  
     for (uint32_t i = 0; i < args.commandBufferCount; i++)
     {
         format::HandleId handle = args.pCommandBuffers.GetPointer()[i];
+        if (command_buffers_with_address_shader_use_.count(handle) != 0)
+        {
+            command_buffers_with_address_shader_use_.insert(args.commandBuffer);
+        }
     }
 }
 
@@ -1645,7 +1820,7 @@ void VulkanRayTracingModifier::Process_vkFreeCommandBuffers(const ApiCallInfo&  
         }
 
         entry->second.destruction_index_ = call_info.index;
-        command_buffers_with_compute_.erase(handle);
+        command_buffers_with_address_shader_use_.erase(handle);
     }
 }
 
@@ -1877,7 +2052,7 @@ void VulkanRayTracingModifier::Process_vkCmdWriteAccelerationStructuresPropertie
 
 bool VulkanRayTracingModifier::HeuristicCheck(format::HandleId command_buffer)
 {
-    if (command_buffers_with_compute_.erase(command_buffer) > 0)
+    if (command_buffers_with_address_shader_use_.count(command_buffer) > 0)
     {
         return true;
     }
@@ -2056,9 +2231,13 @@ void VulkanRayTracingModifier::Process_vkCreateRayTracingPipelinesKHR(const ApiC
         return;
     }
 
-    auto in_pCreateInfos = args.pCreateInfos.GetPointer();
+    auto        in_pCreateInfos = args.pCreateInfos.GetPointer();
+    const auto* meta_infos      = args.pCreateInfos.GetMetaStructPointer();
     for (uint32_t i = 0; i < args.createInfoCount; i++)
     {
+        bool uses_address = PipelineLibrariesUseBufferDeviceAddress(
+            meta_infos[i].pLibraryInfo ? meta_infos[i].pLibraryInfo->GetMetaStructPointer() : nullptr);
+        const auto* stages = meta_infos[i].pStages ? meta_infos[i].pStages->GetMetaStructPointer() : nullptr;
         for (uint32_t j = 0; j < in_pCreateInfos[i].stageCount; j++)
         {
             auto adress_offset_arm =
@@ -2068,9 +2247,14 @@ void VulkanRayTracingModifier::Process_vkCreateRayTracingPipelinesKHR(const ApiC
             {
                 skip_address_replacement = true;
             }
+            uses_address |= ShaderStageUsesBufferDeviceAddress(stages[j], in_pCreateInfos[i].pStages[j]);
         }
         format::HandleId handle = args.pPipelines.GetPointer()[i];
-        pipelines_[handle]      = PipelineInfo{ handle, call_info.index, std::numeric_limits<uint64_t>::max() };
+        if (handle != format::kNullHandleId)
+        {
+            pipelines_[handle] =
+                PipelineInfo{ handle, call_info.index, std::numeric_limits<uint64_t>::max(), uses_address };
+        }
     }
 }
 
@@ -2083,8 +2267,12 @@ void VulkanRayTracingModifier::Process_vkCreateGraphicsPipelines(const ApiCallIn
     }
 
     const VkGraphicsPipelineCreateInfo* in_p_create_infos = args.pCreateInfos.GetPointer();
+    const auto*                         meta_infos        = args.pCreateInfos.GetMetaStructPointer();
     for (uint32_t i = 0; i < args.createInfoCount; i++)
     {
+        bool uses_address = PipelineLibrariesUseBufferDeviceAddress(
+            GetPNextMetaStruct<Decoded_VkPipelineLibraryCreateInfoKHR>(meta_infos[i].pNext));
+        const auto* stages = meta_infos[i].pStages ? meta_infos[i].pStages->GetMetaStructPointer() : nullptr;
         for (uint32_t j = 0; j < in_p_create_infos[i].stageCount; j++)
         {
             auto adress_offset_arm =
@@ -2094,10 +2282,15 @@ void VulkanRayTracingModifier::Process_vkCreateGraphicsPipelines(const ApiCallIn
             {
                 skip_address_replacement = true;
             }
+            uses_address |= ShaderStageUsesBufferDeviceAddress(stages[j], in_p_create_infos[i].pStages[j]);
         }
 
         format::HandleId handle = args.pPipelines.GetPointer()[i];
-        pipelines_[handle]      = PipelineInfo{ handle, call_info.index, std::numeric_limits<uint64_t>::max() };
+        if (handle != format::kNullHandleId)
+        {
+            pipelines_[handle] =
+                PipelineInfo{ handle, call_info.index, std::numeric_limits<uint64_t>::max(), uses_address };
+        }
     }
 }
 
@@ -2143,7 +2336,11 @@ void VulkanRayTracingModifier::Process_vkDestroyPipeline(const ApiCallInfo& call
         return;
     }
 
-    pipelines_[args.pipeline].destruction_index = call_info.index;
+    const auto pipeline = pipelines_.find(args.pipeline);
+    if (pipeline != pipelines_.end())
+    {
+        pipeline->second.destruction_index = call_info.index;
+    }
 };
 
 GFXRECON_END_NAMESPACE(decode)
