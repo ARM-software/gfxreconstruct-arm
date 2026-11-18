@@ -169,7 +169,7 @@ struct VulkanReplayOptions : public ReplayOptions
     bool                    use_colorspace_fallback{ true };
     bool                    disable_subpass_fusion{ false };
     bool                    use_ext_frame_boundary{ false };
-    util::PresentModeOption present_mode_option{ util::PresentModeOption::kAuto };
+    util::PresentModeOption present_mode_option{ util::PresentModeOption::kCapture };
     bool                    virtual_swapchain_skip_blit{ false };
     bool                    annotate_injected_commands{ false };
 

@@ -110,7 +110,6 @@ const char kSerializeComputeAndTransfer[]           = "--serialize-compute-and-t
 const char kOmitNullHardwareBuffersShortOption[]    = "--onhb";
 const char kOmitNullHardwareBuffersLongOption[]     = "--omit-null-hardware-buffers";
 
-const char kPresentModeAuto[]        = "auto";
 const char kPresentModeCapture[]     = "capture";
 const char kPresentModeImmediate[]   = "immediate";
 const char kPresentModeMailbox[]     = "mailbox";
@@ -119,8 +118,7 @@ const char kPresentModeFifoRelaxed[] = "fifo_relaxed";
 
 // The closed sets of accepted values, in the order that the usage text lists them.
 const std::vector<std::string> kPresentModeValues = {
-    kPresentModeAuto,    kPresentModeCapture, kPresentModeImmediate,
-    kPresentModeMailbox, kPresentModeFifo,    kPresentModeFifoRelaxed
+    kPresentModeCapture, kPresentModeImmediate, kPresentModeMailbox, kPresentModeFifo, kPresentModeFifoRelaxed
 };
 
 // Arm specific
@@ -288,11 +286,7 @@ GetVulkanReplayOptions(const gfxrecon::util::ArgumentParser&           arg_parse
     }
 
     auto present_mode_option = arg_parser.GetArgumentValue(kPresentModeOption);
-    if (gfxrecon::util::platform::StringCompareNoCase(kPresentModeAuto, present_mode_option.c_str()) == 0)
-    {
-        replay_options.present_mode_option = gfxrecon::util::PresentModeOption::kAuto;
-    }
-    else if (gfxrecon::util::platform::StringCompareNoCase(kPresentModeCapture, present_mode_option.c_str()) == 0)
+    if (gfxrecon::util::platform::StringCompareNoCase(kPresentModeCapture, present_mode_option.c_str()) == 0)
     {
         replay_options.present_mode_option = gfxrecon::util::PresentModeOption::kCapture;
     }
@@ -555,11 +549,10 @@ std::vector<util::FeatureOptionDesc> ReplayVulkanFeature::GetOptionDescs() const
                true,
                kSurfaceIndexArgument },
              { "<mode>",
-               { "Set the VkPresentModeKHR of the swapchain.",
-                 "    auto          The present mode used at capture time if supported by",
-                 "                  the replay device. VK_PRESENT_MODE_FIFO_KHR if not.",
-                 "                  (default)",
-                 "    capture       The present mode used at capture time.",
+               { "Set the VkPresentModeKHR of the swapchain. VK_PRESENT_MODE_FIFO_KHR is",
+                 "used if the selected present mode is not available on the replay",
+                 "device. Available present modes:",
+                 "    capture       The present mode used at capture time. (default)",
                  "    immediate     VK_PRESENT_MODE_IMMEDIATE_KHR",
                  "    mailbox       VK_PRESENT_MODE_MAILBOX_KHR",
                  "    fifo          VK_PRESENT_MODE_FIFO_KHR",
