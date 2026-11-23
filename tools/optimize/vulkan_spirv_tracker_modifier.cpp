@@ -2148,7 +2148,7 @@ void VulkanSpirvTrackModifier::Process_vkQueueSubmit(const ApiCallInfo& call_inf
         // execute each command buffer in the submit
         for (auto& id : submit_info.command_buffers)
         {
-            executeCommandBuffer(id);
+            executeCommandBuffer(id, call_info.index);
         }
 
         // signalSemaphoresFrom(submit_id);
@@ -2183,7 +2183,7 @@ void VulkanSpirvTrackModifier::resetRecording(format::HandleId commandBuffer)
     command_buffer_recording[commandBuffer].action_command_list.clear();
 }
 
-void VulkanSpirvTrackModifier::ApplyActionCommands(const CommandBufferRecording& recording)
+void VulkanSpirvTrackModifier::ApplyActionCommands(const CommandBufferRecording& recording, uint64_t submit_call_index)
 {
     // Replay write and BuildAS actions in original recording order so later
     // execute-time verification observes the correct buffer contents.
@@ -2195,7 +2195,7 @@ void VulkanSpirvTrackModifier::ApplyActionCommands(const CommandBufferRecording&
         }
         else if (const auto* build_action = std::get_if<BuildAccelerationStructureAction>(&action))
         {
-            ApplyBuildAccelerationStructureAction(*build_action);
+            ApplyBuildAccelerationStructureAction(*build_action, submit_call_index);
         }
     }
 }
@@ -2265,7 +2265,8 @@ void VulkanSpirvTrackModifier::ApplyBufferWriteAction(const BufferWriteEvent& ev
     }
 }
 
-void VulkanSpirvTrackModifier::ApplyBuildAccelerationStructureAction(const BuildAccelerationStructureAction& action)
+void VulkanSpirvTrackModifier::ApplyBuildAccelerationStructureAction(const BuildAccelerationStructureAction& action,
+                                                                     uint64_t submit_call_index)
 {
     std::vector<VerifiedBuildAsUseSite> local_verified_use_sites;
     local_verified_use_sites.reserve(action.candidate_use_sites.size());
@@ -2304,14 +2305,14 @@ void VulkanSpirvTrackModifier::ApplyBuildAccelerationStructureAction(const Build
         const BufferInfo& instance_buffer = buffer_iter->second;
         std::memcpy(&value, instance_buffer.data.data() + candidate.offset_in_buffer, sizeof(VkDeviceAddress));
 
-        // verify if the value of current candidate is a live BLAS device address.
+        // A resubmitted build can reference a BLAS created after recording.
         format::HandleId                   referenced_as              = 0;
         VkDeviceAddress                    referenced_as_base_address = 0;
         VkDeviceSize                       referenced_as_size         = 0;
         RejectedDeviceAddressUseSiteReason reject_reason = RejectedDeviceAddressUseSiteReason::UnknownDeviceAddress;
         if (VerifyLiveAccelerationStructureDeviceAddress(value,
                                                          VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-                                                         action.call_index,
+                                                         submit_call_index,
                                                          referenced_as,
                                                          referenced_as_base_address,
                                                          referenced_as_size,
@@ -2671,7 +2672,7 @@ void VulkanSpirvTrackModifier::ApplyDescriptorStateCommands(format::HandleId    
     }
 }
 
-void VulkanSpirvTrackModifier::executeCommandBuffer(format::HandleId commandBuffer)
+void VulkanSpirvTrackModifier::executeCommandBuffer(format::HandleId commandBuffer, uint64_t submit_call_index)
 {
     const auto recordings = command_buffer_submit_recordings.find(commandBuffer);
     if (recordings == command_buffer_submit_recordings.end())
@@ -2692,7 +2693,7 @@ void VulkanSpirvTrackModifier::executeCommandBuffer(format::HandleId commandBuff
     // Keep the saved commands available for subsequent submissions.
     for (const CommandBufferRecording& recording : recordings->second)
     {
-        ApplyActionCommands(recording);
+        ApplyActionCommands(recording, submit_call_index);
 
         for (const PushConstantData& pushconstant : recording.push_constants)
         {
@@ -3355,7 +3356,7 @@ bool VulkanSpirvTrackModifier::VerifyDispatchBufferDeviceAddress(
 bool VulkanSpirvTrackModifier::VerifyLiveAccelerationStructureDeviceAddress(
     VkDeviceAddress                     address,
     VkAccelerationStructureTypeKHR      expected_type,
-    uint64_t                            build_call_index,
+    uint64_t                            submit_call_index,
     format::HandleId&                   referenced_as,
     VkDeviceAddress&                    referenced_as_base_address,
     VkDeviceSize&                       referenced_as_size,
@@ -3391,7 +3392,7 @@ bool VulkanSpirvTrackModifier::VerifyLiveAccelerationStructureDeviceAddress(
             continue;
         }
 
-        if (!(as_info.creation_index <= build_call_index && build_call_index < as_info.destruction_index))
+        if (!(as_info.creation_index <= submit_call_index && submit_call_index < as_info.destruction_index))
         {
             continue;
         }
@@ -3404,7 +3405,7 @@ bool VulkanSpirvTrackModifier::VerifyLiveAccelerationStructureDeviceAddress(
         }
 
         const auto& buffer_info = buffer_iter->second;
-        if (!(buffer_info.creation_index <= build_call_index && build_call_index < buffer_info.destruction_index))
+        if (!(buffer_info.creation_index <= submit_call_index && submit_call_index < buffer_info.destruction_index))
         {
             continue;
         }

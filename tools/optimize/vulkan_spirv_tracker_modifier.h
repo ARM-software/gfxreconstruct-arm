@@ -210,7 +210,7 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
 
     void signalSemaphoresFrom(uint64_t submitIndex);
 
-    void executeCommandBuffer(format::HandleId commandBuffer_id);
+    void executeCommandBuffer(format::HandleId commandBuffer_id, uint64_t submit_call_index);
     void outputSimulator(const SPIRVSimulator::SimulationResults& results);
     void resetRecording(format::HandleId commandBuffer);
 
@@ -750,7 +750,7 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
     uint64_t                  m_flags   = 0;
 
   private:
-    void ApplyActionCommands(const CommandBufferRecording& recording);
+    void ApplyActionCommands(const CommandBufferRecording& recording, uint64_t submit_call_index);
     void ApplyDescriptorStateCommands(format::HandleId commandBuffer, const CommandBufferRecording& recording);
     bool IsPipelineLayoutCompatibleForSet(format::HandleId lhs, format::HandleId rhs, uint32_t set) const;
 
@@ -759,7 +759,8 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
     CollectFillMemoryBufferOverlaps(uint64_t memory_id, uint64_t fill_offset, uint64_t fill_size) const;
 
     void ApplyBufferWriteAction(const BufferWriteEvent& event);
-    void ApplyBuildAccelerationStructureAction(const BuildAccelerationStructureAction& action);
+    void ApplyBuildAccelerationStructureAction(const BuildAccelerationStructureAction& action,
+                                               uint64_t                                submit_call_index);
 
     void
     ApplyDispatchPhysicalAddressResults(const SPIRVSimulator::SimulationResults&            results,
@@ -780,7 +781,7 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
 
     bool VerifyLiveAccelerationStructureDeviceAddress(VkDeviceAddress                     address,
                                                       VkAccelerationStructureTypeKHR      expected_type,
-                                                      uint64_t                            build_call_index,
+                                                      uint64_t                            submit_call_index,
                                                       format::HandleId&                   referenced_as,
                                                       VkDeviceAddress&                    referenced_as_base_address,
                                                       VkDeviceSize&                       referenced_as_size,

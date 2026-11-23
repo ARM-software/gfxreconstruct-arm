@@ -147,6 +147,10 @@ if (${RUN_TESTS})
     target_link_libraries(gfxrecon_vulkan_simulator_modifiers_test PRIVATE
                           gfxrecon_application gfxrecon_decode gfxrecon_encode gfxrecon_graphics
                           gfxrecon_format platform_specific project_version)
+    if (TARGET gfxrecon_vulkan_spirv_analysis)
+        target_sources(gfxrecon_vulkan_simulator_modifiers_test PRIVATE test/vulkan_spirv_tracker_modifier_test.cpp)
+        target_link_libraries(gfxrecon_vulkan_simulator_modifiers_test PRIVATE gfxrecon_vulkan_spirv_analysis)
+    endif()
     target_compile_features(gfxrecon_vulkan_simulator_modifiers_test PRIVATE cxx_std_20)
     common_build_directives(gfxrecon_vulkan_simulator_modifiers_test)
     common_test_directives(gfxrecon_vulkan_simulator_modifiers_test)
