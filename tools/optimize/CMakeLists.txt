@@ -35,7 +35,7 @@ if (TARGET spirv_simulator_lib)
                 vulkan_spirv_tracker_provenance_tracker.cpp)
     target_include_directories(gfxrecon_vulkan_spirv_analysis PUBLIC
                                ${CMAKE_BINARY_DIR}
-                               ${PROJECT_SOURCE_DIR}/external/spirv-simulator)
+                               "${SPIRV_SIM}")
     target_compile_features(gfxrecon_vulkan_spirv_analysis PUBLIC cxx_std_20)
     target_link_libraries(gfxrecon_vulkan_spirv_analysis PUBLIC
                           gfxrecon_decode gfxrecon_encode gfxrecon_graphics

@@ -89,6 +89,32 @@ Submodules will need to be updated when the repository status (e.g.
 `git status`) shows the submodule folders as having been modified
 after a repository update (e.g. `git pull`).
 
+### Using a local SPIR-V simulator checkout
+
+On non-MSVC builds, set `SPIRV_SIM` to the absolute path of a separate
+spirv-simulator checkout with its submodules initialized. Use a separate build
+directory for each checkout because the simulator caches its SPIRV-Tools path.
+
+```bash
+export SPIRV_SIM=/path/to/spirv-simulator
+
+# Direct CMake
+cmake -S . -B build-local-sim
+
+# Or use the build script
+python3 scripts/build.py --build-dir build-local-sim
+```
+
+An explicit CMake path (`-DSPIRV_SIM=/path/to/spirv-simulator`, or
+`--cmake-extra SPIRV_SIM=/path/to/spirv-simulator` with the build script)
+takes precedence over the environment. If neither supplies a path, the build
+uses the pinned submodule. Keep the variable exported for subsequent
+configures of the same build directory.
+
+The build script's GFXReconstruct submodule update only manages the bundled
+simulator. When the local simulator's SPIRV-Tools dependencies are already
+prepared, set `SPIRV_TOOLS_SYNC_DEPS=OFF` in CMake to skip their automatic sync.
+
 ## Common build instructions
 
 For desktop builds, there is a Python 3 build script, `scripts/build.py`, that can

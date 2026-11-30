@@ -44,7 +44,7 @@ if (MSVC)
     endif()
 endif()
 
-target_include_directories(gfxrecon-spirv-simulator PUBLIC ${CMAKE_BINARY_DIR} ${PROJECT_SOURCE_DIR}/external/spirv-simulator/)
+target_include_directories(gfxrecon-spirv-simulator PUBLIC ${CMAKE_BINARY_DIR} "${SPIRV_SIM}")
 
 target_link_libraries(gfxrecon-spirv-simulator
                           gfxrecon_application

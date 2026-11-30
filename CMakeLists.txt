@@ -437,7 +437,14 @@ target_include_directories(vulkan_memory_allocator SYSTEM INTERFACE ${PROJECT_SO
 if(MSVC)
     add_subdirectory(external/D3D12MemoryAllocator)
 else()
-    add_subdirectory(external/spirv-simulator)
+    set(SPIRV_SIM "" CACHE PATH "Path to a local SPIR-V simulator checkout")
+    if (SPIRV_SIM STREQUAL "")
+        set(SPIRV_SIM "$ENV{SPIRV_SIM}")
+    endif()
+    if (SPIRV_SIM STREQUAL "")
+        set(SPIRV_SIM "${PROJECT_SOURCE_DIR}/external/spirv-simulator")
+    endif()
+    add_subdirectory("${SPIRV_SIM}" external/spirv-simulator)
 endif()
 
 # SPIRV-Reflect included as submodule -> libspirv-reflect-static.a
