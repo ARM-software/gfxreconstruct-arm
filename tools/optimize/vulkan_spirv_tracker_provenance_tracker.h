@@ -23,6 +23,7 @@
 #ifndef GFXRECON_TOOLS_OPTIMIZE_VULKAN_SPIRV_TRACKER_PROVENANCE_TRACKER_H
 #define GFXRECON_TOOLS_OPTIMIZE_VULKAN_SPIRV_TRACKER_PROVENANCE_TRACKER_H
 
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -36,9 +37,13 @@ GFXRECON_BEGIN_NAMESPACE(decode)
 // They stay outside ProvenanceTracker because they do not depend on tracker-owned state.
 
 void ClearProvenanceInfoRange(ProvenanceInfo& info, uint64_t offset, uint64_t size);
+void ClearProvenanceInfoForByteRanges(ProvenanceInfo& info, std::span<const ByteRange> byte_ranges);
 bool CanMergeProvenanceSpans(const ProvenanceSpan& lhs, const ProvenanceSpan& rhs);
 void AppendProvenanceSpan(std::vector<ProvenanceSpan>& spans, const ProvenanceSpan& span);
 void FlattenProvenanceInfoForSpan(ProvenanceInfo& info, const ProvenanceSpan& write_span);
+void FlattenProvenanceInfoForRootWrites(ProvenanceInfo&                         info,
+                                        std::span<const ByteRange>              destination_ranges,
+                                        std::span<const RootWriteToBufferRange> root_writes);
 bool ResolveProvenanceRangeToRoot(const ProvenanceInfo&                 provenance,
                                   uint64_t                              offset,
                                   uint64_t                              query_size,
@@ -53,10 +58,14 @@ class ProvenanceTracker
   public:
     void Reset();
     void ClearBufferProvenanceRange(format::HandleId buffer, uint64_t offset, uint64_t size);
+    void ClearBufferProvenanceForByteRanges(format::HandleId buffer, std::span<const ByteRange> byte_ranges);
     void ClearPushConstantProvenance(format::HandleId command_buffer);
     void ErasePushConstantProvenance(format::HandleId command_buffer);
 
     void FlattenBufferProvenanceForRootWrite(const RootWriteToBufferRange& write);
+    void FlattenBufferProvenanceForRootWrites(format::HandleId                        destination_buffer,
+                                              std::span<const ByteRange>              destination_ranges,
+                                              std::span<const RootWriteToBufferRange> root_writes);
     void FlattenPushConstantProvenanceForWrite(format::HandleId         command_buffer,
                                                uint32_t                 push_constant_offset,
                                                uint32_t                 size,
@@ -68,9 +77,9 @@ class ProvenanceTracker
                                                                        VkDeviceSize     dst_offset,
                                                                        VkDeviceSize     size) const;
 
-    std::vector<RootWriteToBufferRange> BuildRootWritesFromCopyRegions(format::HandleId                 src_buffer,
-                                                                       format::HandleId                 dst_buffer,
-                                                                       const std::vector<VkBufferCopy>& regions);
+    std::vector<RootWriteToBufferRange>
+    BuildRootWritesFromBufferElementSpan(const StridedBufferElementSpan& source,
+                                         const StridedBufferElementSpan& destination) const;
 
     bool ResolveBufferRangeToRoot(format::HandleId                      buffer,
                                   uint64_t                              offset,

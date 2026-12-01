@@ -69,6 +69,43 @@ struct ProvenanceInfo
     std::vector<ProvenanceSpan> spans;
 };
 
+// One half-open byte range [offset, offset + size).
+struct ByteRange
+{
+    uint64_t offset = 0;
+    uint64_t size   = 0;
+};
+
+// Transient geometry for invocation-ordered element slots in buffer-local
+// coordinates. This is not stored as persistent provenance.
+struct StridedBufferElementSpan
+{
+    format::HandleId buffer       = 0;
+    VkDeviceSize     first_offset = 0;
+    int64_t          byte_stride  = 0;
+    uint64_t         count        = 0;
+    uint64_t         element_size = 0;
+};
+
+inline uint64_t MagnitudeI64(int64_t value)
+{
+    return value < 0 ? static_cast<uint64_t>(-(value + 1)) + 1 : static_cast<uint64_t>(value);
+}
+
+inline VkDeviceSize GetSpanElementOffset(const StridedBufferElementSpan& span, uint64_t ordinal)
+{
+    const uint64_t stride = MagnitudeI64(span.byte_stride);
+    const uint64_t delta  = ordinal * stride;
+    return span.byte_stride < 0 ? span.first_offset - delta : span.first_offset + delta;
+}
+
+// Returns the minimum buffer byte offset covered by the span. The span must contain at least one element.
+inline VkDeviceSize GetSpanMinimumOffset(const StridedBufferElementSpan& span)
+{
+    const uint64_t stride = MagnitudeI64(span.byte_stride);
+    return span.byte_stride < 0 ? span.first_offset - (span.count - 1) * stride : span.first_offset;
+}
+
 // A normalized root write before flattening into buffer provenance state.
 // buffer[offset, offset + size) currently comes from one root payload slice.
 struct RootWriteToBufferRange
@@ -212,6 +249,10 @@ enum class UnsupportedDispatchBufferAddressUseSiteReason
     BlockRangeOutOfBounds,
     MissingPushConstantBlockInfo,
     PushConstantRangeOutOfBounds,
+    InvalidPhysicalAddressRange,
+    UnsupportedPhysicalAddressRangeStorage,
+    IncompletePhysicalAddressRangeCoverage,
+    PhysicalAddressRangeMappingFailed,
 };
 
 // Shared pure-data bridge from modifier-owned analysis results to fixup location construction.

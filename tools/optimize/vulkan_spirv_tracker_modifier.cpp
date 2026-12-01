@@ -24,6 +24,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 #include "vulkan_spirv_tracker_modifier.h"
@@ -41,6 +42,31 @@ namespace
 {
 
 constexpr char kRewritePlanJsonEnvVar[] = "GFXRECON_VULKAN_SPIRV_TRACKER_REWRITE_PLAN_JSON";
+
+bool IsForwardContiguousByteCopy(const StridedBufferElementSpan& source, const StridedBufferElementSpan& destination)
+{
+    return source.count == 1 || (MagnitudeI64(source.byte_stride) == source.element_size &&
+                                 MagnitudeI64(destination.byte_stride) == destination.element_size &&
+                                 (source.byte_stride < 0) == (destination.byte_stride < 0));
+}
+
+std::vector<ByteRange> BuildCoveredByteRangesForElementSpan(const StridedBufferElementSpan& span)
+{
+    const uint64_t     stride = MagnitudeI64(span.byte_stride);
+    const VkDeviceSize begin  = GetSpanMinimumOffset(span);
+    if (span.count == 1 || stride == span.element_size)
+    {
+        return { { begin, span.count * span.element_size } };
+    }
+
+    std::vector<ByteRange> covered_ranges;
+    covered_ranges.reserve(span.count);
+    for (uint64_t i = 0; i < span.count; ++i)
+    {
+        covered_ranges.push_back({ begin + i * stride, span.element_size });
+    }
+    return covered_ranges;
+}
 
 void InitializeRewritePlanJsonOptions(const std::string& output_path, bool verbose)
 {
@@ -79,6 +105,14 @@ const char* UnsupportedDispatchBufferAddressUseSiteReasonToString(UnsupportedDis
             return "MissingPushConstantBlockInfo";
         case UnsupportedDispatchBufferAddressUseSiteReason::PushConstantRangeOutOfBounds:
             return "PushConstantRangeOutOfBounds";
+        case UnsupportedDispatchBufferAddressUseSiteReason::InvalidPhysicalAddressRange:
+            return "InvalidPhysicalAddressRange";
+        case UnsupportedDispatchBufferAddressUseSiteReason::UnsupportedPhysicalAddressRangeStorage:
+            return "UnsupportedPhysicalAddressRangeStorage";
+        case UnsupportedDispatchBufferAddressUseSiteReason::IncompletePhysicalAddressRangeCoverage:
+            return "IncompletePhysicalAddressRangeCoverage";
+        case UnsupportedDispatchBufferAddressUseSiteReason::PhysicalAddressRangeMappingFailed:
+            return "PhysicalAddressRangeMappingFailed";
         default:
             return "Unknown";
     }
@@ -2216,14 +2250,26 @@ void VulkanSpirvTrackModifier::ApplyBufferWriteAction(const BufferWriteEvent& ev
                     dst_info.data.data() + region.dstOffset, src_info.data.data() + region.srcOffset, region.size);
             }
 
-            // Normalize this copy command into propagated root writes
-            auto writes =
-                provenance_tracker_.BuildRootWritesFromCopyRegions(event.srcBuffer, event.buffer, event.regions);
-            for (const auto& write : writes)
+            std::vector<ByteRange>              destination_ranges;
+            std::vector<RootWriteToBufferRange> root_writes;
+            destination_ranges.reserve(event.regions.size());
+            for (const VkBufferCopy& region : event.regions)
             {
-                // flatten each root write into the destination buffer provenance state
-                provenance_tracker_.FlattenBufferProvenanceForRootWrite(write);
+                if (region.size == 0)
+                {
+                    continue;
+                }
+
+                destination_ranges.push_back({ region.dstOffset, region.size });
+                auto region_writes = provenance_tracker_.BuildRootWritesFromBufferRange(
+                    event.srcBuffer, region.srcOffset, event.buffer, region.dstOffset, region.size);
+                root_writes.insert(root_writes.end(), region_writes.begin(), region_writes.end());
             }
+
+            std::sort(destination_ranges.begin(),
+                      destination_ranges.end(),
+                      [](const ByteRange& lhs, const ByteRange& rhs) { return lhs.offset < rhs.offset; });
+            provenance_tracker_.FlattenBufferProvenanceForRootWrites(event.buffer, destination_ranges, root_writes);
             break;
         }
         case SourceType::Update:
@@ -3096,26 +3142,322 @@ void VulkanSpirvTrackModifier::executeDispatchDraw(format::HandleId             
         SPIRVSimulator::SimulationResults sim_results;
         SPIRVSimulator::SPIRVSimulator    simulator(
             module_info.pCode, &mem_flag_tracker, &sim_data, &sim_results, nullptr, m_verbose, m_flags);
+        HostElementSpanMappingCache host_element_span_mapping_cache;
         simulator.Run();
-        ApplyDispatchPhysicalAddressResults(sim_results, block_infos, push_constant_block_info);
+        ApplyDispatchWritebackResults(sim_results, block_infos, host_element_span_mapping_cache);
+        ApplyDispatchPhysicalAddressResults(
+            sim_results, block_infos, push_constant_block_info, host_element_span_mapping_cache);
         outputSimulator(sim_results);
+    }
+}
+
+bool VulkanSpirvTrackModifier::MapHostElementSpanToBufferElementSpan(
+    const SPIRVSimulator::StridedElementSpan& simulator_span,
+    const DispatchBlockInfos&                 block_infos,
+    StridedBufferElementSpan&                 out_span) const
+{
+    const uint64_t stride = MagnitudeI64(simulator_span.byte_stride);
+    if (!simulator_span.valid || simulator_span.count == 0 || simulator_span.element_size == 0 ||
+        (simulator_span.count > 1 && (stride == 0 || stride < simulator_span.element_size)))
+    {
+        return false;
+    }
+
+    const uint64_t last_delta     = (simulator_span.count - 1) * stride;
+    const uint64_t last_address   = simulator_span.byte_stride < 0 ? simulator_span.first_address - last_delta
+                                                                   : simulator_span.first_address + last_delta;
+    const uint64_t envelope_begin = std::min(simulator_span.first_address, last_address);
+    const uint64_t envelope_end   = std::max(simulator_span.first_address, last_address) + simulator_span.element_size;
+
+    bool             found            = false;
+    format::HandleId candidate_buffer = format::kNullHandleId;
+    VkDeviceSize     candidate_offset = 0;
+    for (const auto& [block_pointer, block_info] : block_infos)
+    {
+        if (block_pointer == nullptr || block_info.block_size == 0)
+        {
+            continue;
+        }
+
+        const uint64_t block_begin = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(block_pointer));
+        const uint64_t block_end   = block_begin + block_info.block_size;
+        if (envelope_begin < block_begin || envelope_end > block_end)
+        {
+            continue;
+        }
+
+        const uint64_t first_offset_in_block = simulator_span.first_address - block_begin;
+        const uint64_t buffer_offset         = block_info.block_base_offset_in_buffer + first_offset_in_block;
+
+        if (found && (candidate_buffer != block_info.buffer || candidate_offset != buffer_offset))
+        {
+            return false;
+        }
+        found            = true;
+        candidate_buffer = block_info.buffer;
+        candidate_offset = buffer_offset;
+    }
+
+    if (!found)
+    {
+        return false;
+    }
+
+    out_span = { candidate_buffer,
+                 candidate_offset,
+                 simulator_span.byte_stride,
+                 simulator_span.count,
+                 simulator_span.element_size };
+    return true;
+}
+
+bool VulkanSpirvTrackModifier::GetOrMapHostElementSpanToBufferElementSpan(
+    const SPIRVSimulator::StridedElementSpan& simulator_span,
+    const DispatchBlockInfos&                 block_infos,
+    HostElementSpanMappingCache&              host_element_span_mapping_cache,
+    StridedBufferElementSpan&                 out_span) const
+{
+    const auto cached = host_element_span_mapping_cache.find(simulator_span);
+    if (cached != host_element_span_mapping_cache.end())
+    {
+        if (cached->second.succeeded)
+        {
+            out_span = cached->second.buffer_span;
+        }
+        return cached->second.succeeded;
+    }
+
+    StridedBufferElementSpan normalized;
+
+    const bool succeeded = MapHostElementSpanToBufferElementSpan(simulator_span, block_infos, normalized);
+    host_element_span_mapping_cache.emplace(simulator_span, HostElementSpanMapping{ succeeded, normalized });
+    if (succeeded)
+    {
+        out_span = normalized;
+    }
+    return succeeded;
+}
+
+void VulkanSpirvTrackModifier::ClearBufferProvenanceForElementSpan(const StridedBufferElementSpan& span)
+{
+    const std::vector<ByteRange> covered_ranges = BuildCoveredByteRangesForElementSpan(span);
+    provenance_tracker_.ClearBufferProvenanceForByteRanges(span.buffer, covered_ranges);
+}
+
+void VulkanSpirvTrackModifier::ApplyDispatchWritebackResults(
+    const SPIRVSimulator::SimulationResults& results,
+    const DispatchBlockInfos&                block_infos,
+    HostElementSpanMappingCache&             host_element_span_mapping_cache)
+{
+    for (const SPIRVSimulator::ElementwiseWriteback& simulator_writeback : results.elementwise_writebacks)
+    {
+        StridedBufferElementSpan destination;
+        if (!simulator_writeback.IsValid() ||
+            !GetOrMapHostElementSpanToBufferElementSpan(
+                simulator_writeback.destination, block_infos, host_element_span_mapping_cache, destination))
+        {
+            GFXRECON_LOG_WARNING("unsupported dispatch writeback: invalid destination geometry or mapping");
+            continue;
+        }
+
+        if (results.full_dispatch_needed)
+        {
+            // TODO:
+            ClearBufferProvenanceForElementSpan(destination);
+            GFXRECON_LOG_WARNING("unsupported dispatch writeback: incomplete coverage");
+            continue;
+        }
+
+        StridedBufferElementSpan source;
+        if (!GetOrMapHostElementSpanToBufferElementSpan(
+                simulator_writeback.source_slots, block_infos, host_element_span_mapping_cache, source) ||
+            source.buffer == destination.buffer)
+        {
+            ClearBufferProvenanceForElementSpan(destination);
+            GFXRECON_LOG_WARNING("unsupported dispatch writeback: source mapping or alias");
+            continue;
+        }
+
+        // TODO: support PackedSnapshot
+        if (simulator_writeback.source_kind_at_write != SPIRVSimulator::ElementwiseSourceStorageKind::LazyHostShadow)
+        {
+            ClearBufferProvenanceForElementSpan(destination);
+            GFXRECON_LOG_WARNING("unsupported dispatch writeback: source provenance version unavailable");
+            continue;
+        }
+
+        std::vector<ByteRange>              destination_ranges;
+        std::vector<RootWriteToBufferRange> root_writes;
+        if (IsForwardContiguousByteCopy(source, destination))
+        {
+            const uint64_t     total_size        = source.count * source.element_size;
+            const VkDeviceSize source_begin      = GetSpanMinimumOffset(source);
+            const VkDeviceSize destination_begin = GetSpanMinimumOffset(destination);
+            destination_ranges.push_back({ destination_begin, total_size });
+            root_writes = provenance_tracker_.BuildRootWritesFromBufferRange(
+                source.buffer, source_begin, destination.buffer, destination_begin, total_size);
+        }
+        else
+        {
+            destination_ranges = BuildCoveredByteRangesForElementSpan(destination);
+            root_writes        = provenance_tracker_.BuildRootWritesFromBufferElementSpan(source, destination);
+        }
+
+        provenance_tracker_.FlattenBufferProvenanceForRootWrites(destination.buffer, destination_ranges, root_writes);
+
+        if (m_verbose)
+        {
+            GFXRECON_LOG_INFO("dispatch writeback applied: elements=%llu source_buffer=%llu destination_buffer=%llu",
+                              static_cast<unsigned long long>(source.count),
+                              static_cast<unsigned long long>(source.buffer),
+                              static_cast<unsigned long long>(destination.buffer));
+        }
+    }
+}
+
+bool VulkanSpirvTrackModifier::BuildNormalizedDispatchPhysicalAddressRange(
+    const SPIRVSimulator::PhysicalAddressRange&    simulator_range,
+    bool                                           read_side_pointer_coverage_incomplete,
+    const DispatchBlockInfos&                      block_infos,
+    HostElementSpanMappingCache&                   host_element_span_mapping_cache,
+    NormalizedDispatchPhysicalAddressRange&        out_range,
+    UnsupportedDispatchBufferAddressUseSiteReason& reason) const
+{
+    if (simulator_range.elementwise_source == nullptr || !simulator_range.elementwise_source->slots.valid)
+    {
+        reason = UnsupportedDispatchBufferAddressUseSiteReason::InvalidPhysicalAddressRange;
+        return false;
+    }
+
+    const SPIRVSimulator::ElementwiseSourceState& source = *simulator_range.elementwise_source;
+    if (source.slots.element_size != sizeof(VkDeviceAddress))
+    {
+        reason = UnsupportedDispatchBufferAddressUseSiteReason::InvalidPhysicalAddressRange;
+        return false;
+    }
+    if (source.kind == SPIRVSimulator::ElementwiseSourceStorageKind::PackedSnapshot)
+    {
+        if (source.packed_snapshot.size() != source.slots.count * source.slots.element_size)
+        {
+            reason = UnsupportedDispatchBufferAddressUseSiteReason::InvalidPhysicalAddressRange;
+            return false;
+        }
+    }
+    else if (source.kind != SPIRVSimulator::ElementwiseSourceStorageKind::LazyHostShadow)
+    {
+        reason = UnsupportedDispatchBufferAddressUseSiteReason::UnsupportedPhysicalAddressRangeStorage;
+        return false;
+    }
+    if (read_side_pointer_coverage_incomplete)
+    {
+        reason = UnsupportedDispatchBufferAddressUseSiteReason::IncompletePhysicalAddressRangeCoverage;
+        return false;
+    }
+    StridedBufferElementSpan use_site_slots;
+    if (!GetOrMapHostElementSpanToBufferElementSpan(
+            source.slots, block_infos, host_element_span_mapping_cache, use_site_slots))
+    {
+        reason = UnsupportedDispatchBufferAddressUseSiteReason::PhysicalAddressRangeMappingFailed;
+        return false;
+    }
+
+    out_range.use_site_slots  = use_site_slots;
+    out_range.source_kind     = source.kind;
+    out_range.packed_snapshot = source.kind == SPIRVSimulator::ElementwiseSourceStorageKind::PackedSnapshot
+                                    ? std::span<const std::byte>(source.packed_snapshot)
+                                    : std::span<const std::byte>();
+    return true;
+}
+
+void VulkanSpirvTrackModifier::VerifyDispatchPhysicalAddressRangeUseSites(
+    const NormalizedDispatchPhysicalAddressRange&      physical_address_range,
+    std::vector<VerifiedDispatchBufferAddressUseSite>& verified,
+    std::vector<RejectedDispatchBufferAddressUseSite>& rejected) const
+{
+    const StridedBufferElementSpan& source_slots  = physical_address_range.use_site_slots;
+    const BufferInfo&               source_buffer = buffer_entries_.at(source_slots.buffer);
+
+    // verify
+    for (uint64_t ordinal = 0; ordinal < source_slots.count; ++ordinal)
+    {
+        const VkDeviceSize slot_offset       = GetSpanElementOffset(source_slots, ordinal);
+        VkDeviceAddress    raw_pointer_value = 0;
+        const void*        value_bytes       = nullptr;
+        if (physical_address_range.source_kind == SPIRVSimulator::ElementwiseSourceStorageKind::PackedSnapshot)
+        {
+            value_bytes = physical_address_range.packed_snapshot.data() + ordinal * sizeof(raw_pointer_value);
+        }
+        else
+        {
+            value_bytes = source_buffer.data.data() + slot_offset;
+        }
+        std::memcpy(&raw_pointer_value, value_bytes, sizeof(raw_pointer_value));
+
+        const DispatchUseSiteKey           use_site          = BufferUseSiteKey{ source_slots.buffer, slot_offset };
+        format::HandleId                   referenced_buffer = format::kNullHandleId;
+        VkDeviceAddress                    referenced_buffer_base_address = 0;
+        VkDeviceSize                       referenced_buffer_size         = 0;
+        RejectedDeviceAddressUseSiteReason reject_reason = RejectedDeviceAddressUseSiteReason::UnknownDeviceAddress;
+        if (VerifyDispatchBufferDeviceAddress(raw_pointer_value,
+                                              referenced_buffer,
+                                              referenced_buffer_base_address,
+                                              referenced_buffer_size,
+                                              reject_reason))
+        {
+            verified.push_back({ use_site,
+                                 raw_pointer_value,
+                                 referenced_buffer,
+                                 referenced_buffer_base_address,
+                                 referenced_buffer_size });
+        }
+        else
+        {
+            rejected.push_back({ use_site, raw_pointer_value, reject_reason });
+        }
     }
 }
 
 void VulkanSpirvTrackModifier::ApplyDispatchPhysicalAddressResults(
     const SPIRVSimulator::SimulationResults&            results,
     const DispatchBlockInfos&                           block_infos,
-    const std::optional<DispatchPushConstantBlockInfo>& push_constant_block_info)
+    const std::optional<DispatchPushConstantBlockInfo>& push_constant_block_info,
+    HostElementSpanMappingCache&                        host_element_span_mapping_cache)
 {
     std::vector<VerifiedDispatchBufferAddressUseSite> local_verified_use_sites;
     local_verified_use_sites.reserve(results.physical_address_data.size());
 
     for (const auto& simulator_use_site : results.physical_address_data)
     {
+        if (simulator_use_site.physical_address_range.has_value())
+        {
+            UnsupportedDispatchBufferAddressUseSiteReason unsupported_reason =
+                UnsupportedDispatchBufferAddressUseSiteReason::InvalidPhysicalAddressRange;
+            NormalizedDispatchPhysicalAddressRange normalized_range;
+            if (!BuildNormalizedDispatchPhysicalAddressRange(*simulator_use_site.physical_address_range,
+                                                             results.read_side_pointer_coverage_incomplete,
+                                                             block_infos,
+                                                             host_element_span_mapping_cache,
+                                                             normalized_range,
+                                                             unsupported_reason))
+            {
+                unsupported_dispatch_buffer_address_use_sites_.push_back({ simulator_use_site, unsupported_reason });
+                if (m_verbose)
+                {
+                    GFXRECON_LOG_DEBUG("unsupported dispatch physical-address range: reason=%s",
+                                       UnsupportedDispatchBufferAddressUseSiteReasonToString(unsupported_reason));
+                }
+                continue;
+            }
+
+            VerifyDispatchPhysicalAddressRangeUseSites(
+                normalized_range, local_verified_use_sites, rejected_dispatch_buffer_address_use_sites_);
+            continue;
+        }
+
         DispatchUseSiteKey                            use_site = {};
         UnsupportedDispatchBufferAddressUseSiteReason unsupported_reason =
             UnsupportedDispatchBufferAddressUseSiteReason::UnsupportedBitComponentCount;
-        if (!NormalizeDispatchUseSite(
+        if (!BuildDispatchUseSite(
                 simulator_use_site, block_infos, push_constant_block_info, use_site, unsupported_reason))
         {
             unsupported_dispatch_buffer_address_use_sites_.push_back({ simulator_use_site, unsupported_reason });
@@ -3226,7 +3568,7 @@ void VulkanSpirvTrackModifier::outputSimulator(const SPIRVSimulator::SimulationR
     std::cout << "\n" << std::endl;
 }
 
-bool VulkanSpirvTrackModifier::NormalizeDispatchUseSite(
+bool VulkanSpirvTrackModifier::BuildDispatchUseSite(
     const SPIRVSimulator::PhysicalAddressData&          simulator_use_site,
     const DispatchBlockInfos&                           block_infos,
     const std::optional<DispatchPushConstantBlockInfo>& push_constant_block_info,

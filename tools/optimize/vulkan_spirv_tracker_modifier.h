@@ -23,11 +23,14 @@
 #ifndef GFXRECON_TOOLS_OPTIMIZE_VULKAN_SPIRV_TRACK_MODIFIER_H
 #define GFXRECON_TOOLS_OPTIMIZE_VULKAN_SPIRV_TRACK_MODIFIER_H
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <unordered_map>
+#include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <unordered_set>
 #include <deque>
 #include <variant>
@@ -674,6 +677,38 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
         VkDeviceSize     block_size                          = 0;
     };
 
+    struct HostElementSpanHash
+    {
+        size_t operator()(const SPIRVSimulator::StridedElementSpan& span) const
+        {
+            size_t hash = std::hash<bool>{}(span.valid);
+            hash ^= std::hash<uint64_t>{}(span.first_address) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+            hash ^= std::hash<int64_t>{}(span.byte_stride) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+            hash ^= std::hash<uint64_t>{}(span.count) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+            hash ^= std::hash<uint64_t>{}(span.element_size) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+            return hash;
+        }
+    };
+
+    struct HostElementSpanMapping
+    {
+        bool                     succeeded   = false;
+        StridedBufferElementSpan buffer_span = {};
+    };
+
+    using HostElementSpanMappingCache =
+        std::unordered_map<SPIRVSimulator::StridedElementSpan, HostElementSpanMapping, HostElementSpanHash>;
+
+    struct NormalizedDispatchPhysicalAddressRange
+    {
+        StridedBufferElementSpan use_site_slots;
+
+        SPIRVSimulator::ElementwiseSourceStorageKind source_kind =
+            SPIRVSimulator::ElementwiseSourceStorageKind::Unavailable;
+
+        std::span<const std::byte> packed_snapshot;
+    };
+
     struct UnsupportedDispatchBufferAddressUseSite
     {
         SPIRVSimulator::PhysicalAddressData           simulator_use_site;
@@ -695,7 +730,7 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
     std::unordered_map<format::HandleId, DescriptorSetInfo>         descriptor_set_entries_;
 
     // buffer device address -> buffer handle
-    std::unordered_map<VkDeviceAddress, format::HandleId> buffer_device_addresses_;
+    std::map<VkDeviceAddress, format::HandleId> buffer_device_addresses_;
 
     // acceleration structure device address -> as handle
     std::unordered_map<VkDeviceAddress, std::unordered_set<format::HandleId>> acceleration_structure_device_addresses_;
@@ -762,16 +797,44 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
     void ApplyBuildAccelerationStructureAction(const BuildAccelerationStructureAction& action,
                                                uint64_t                                submit_call_index);
 
+    void ApplyDispatchWritebackResults(const SPIRVSimulator::SimulationResults& results,
+                                       const DispatchBlockInfos&                block_infos,
+                                       HostElementSpanMappingCache&             host_element_span_mapping_cache);
+
     void
     ApplyDispatchPhysicalAddressResults(const SPIRVSimulator::SimulationResults&            results,
                                         const DispatchBlockInfos&                           block_infos,
-                                        const std::optional<DispatchPushConstantBlockInfo>& push_constant_block_info);
+                                        const std::optional<DispatchPushConstantBlockInfo>& push_constant_block_info,
+                                        HostElementSpanMappingCache& host_element_span_mapping_cache);
 
-    bool NormalizeDispatchUseSite(const SPIRVSimulator::PhysicalAddressData&          simulator_use_site,
-                                  const DispatchBlockInfos&                           block_infos,
-                                  const std::optional<DispatchPushConstantBlockInfo>& push_constant_block_info,
-                                  DispatchUseSiteKey&                                 out_use_site,
-                                  UnsupportedDispatchBufferAddressUseSiteReason&      reason) const;
+    bool BuildDispatchUseSite(const SPIRVSimulator::PhysicalAddressData&          simulator_use_site,
+                              const DispatchBlockInfos&                           block_infos,
+                              const std::optional<DispatchPushConstantBlockInfo>& push_constant_block_info,
+                              DispatchUseSiteKey&                                 out_use_site,
+                              UnsupportedDispatchBufferAddressUseSiteReason&      reason) const;
+
+    bool MapHostElementSpanToBufferElementSpan(const SPIRVSimulator::StridedElementSpan& simulator_span,
+                                               const DispatchBlockInfos&                 block_infos,
+                                               StridedBufferElementSpan&                 out_span) const;
+
+    bool GetOrMapHostElementSpanToBufferElementSpan(const SPIRVSimulator::StridedElementSpan& simulator_span,
+                                                    const DispatchBlockInfos&                 block_infos,
+                                                    HostElementSpanMappingCache& host_element_span_mapping_cache,
+                                                    StridedBufferElementSpan&    out_span) const;
+
+    void ClearBufferProvenanceForElementSpan(const StridedBufferElementSpan& span);
+
+    bool BuildNormalizedDispatchPhysicalAddressRange(const SPIRVSimulator::PhysicalAddressRange& simulator_range,
+                                                     bool                         read_side_pointer_coverage_incomplete,
+                                                     const DispatchBlockInfos&    block_infos,
+                                                     HostElementSpanMappingCache& host_element_span_mapping_cache,
+                                                     NormalizedDispatchPhysicalAddressRange&        out_range,
+                                                     UnsupportedDispatchBufferAddressUseSiteReason& reason) const;
+
+    void
+    VerifyDispatchPhysicalAddressRangeUseSites(const NormalizedDispatchPhysicalAddressRange& physical_address_range,
+                                               std::vector<VerifiedDispatchBufferAddressUseSite>& verified,
+                                               std::vector<RejectedDispatchBufferAddressUseSite>& rejected) const;
 
     bool VerifyDispatchBufferDeviceAddress(VkDeviceAddress                     raw_pointer_value,
                                            format::HandleId&                   out_referenced_buffer,
@@ -797,20 +860,24 @@ class VulkanSpirvTrackModifier : public util::VulkanModifierBase
     void WriteFixDeviceAddressCmd(format::HandleId                                relation_id,
                                   const std::vector<format::AddressLocationInfo>& address_locations);
 
-    using BufferAddressMap = std::unordered_map<VkDeviceAddress, format::HandleId>;
+    using BufferAddressMap = std::map<VkDeviceAddress, format::HandleId>;
 
     inline BufferAddressMap::const_iterator findEntryFromBufferDeviceAddress(VkDeviceAddress address) const
     {
-        return std::find_if(
-            buffer_device_addresses_.begin(), buffer_device_addresses_.end(), [address, this](const auto& entry) {
-                auto buffer_iter = buffer_entries_.find(entry.second);
-                if (buffer_iter == buffer_entries_.end())
-                {
-                    return false;
-                }
-                const auto& buffer_info = buffer_iter->second;
-                return (address >= entry.first) && (address < entry.first + buffer_info.size);
-            });
+        // TODO: buffer alias
+        auto address_iter = buffer_device_addresses_.upper_bound(address);
+        if (address_iter == buffer_device_addresses_.begin())
+        {
+            return buffer_device_addresses_.end();
+        }
+        --address_iter;
+
+        const auto buffer_iter = buffer_entries_.find(address_iter->second);
+        if (buffer_iter == buffer_entries_.end() || address - address_iter->first >= buffer_iter->second.size)
+        {
+            return buffer_device_addresses_.end();
+        }
+        return address_iter;
     }
 };
 

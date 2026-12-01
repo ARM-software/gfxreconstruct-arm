@@ -36,49 +36,48 @@ bool ResolveProvenanceRangeToRoot(const ProvenanceInfo&                 provenan
     GFXRECON_ASSERT(query_size > 0);
 
     const uint64_t query_begin = offset;
-    const uint64_t query_end   = offset + query_size;
+    const uint64_t query_end   = query_begin + query_size;
     const auto&    spans       = provenance.spans;
 
-    for (const ProvenanceSpan& span : spans)
+    auto span_iter =
+        std::upper_bound(spans.begin(), spans.end(), query_begin, [](uint64_t value, const ProvenanceSpan& span) {
+            return value < span.offset;
+        });
+    if (span_iter == spans.begin())
     {
-        const uint64_t span_begin = span.offset;
-        const uint64_t span_end   = span.offset + span.size;
+        reason = UnresolvedDeviceAddressUseSiteReason::UncoveredRange;
+        return false;
+    }
+    --span_iter;
 
-        if (span_end <= query_begin)
-        {
-            continue;
-        }
-
-        if (span_begin > query_begin)
-        {
-            reason = UnresolvedDeviceAddressUseSiteReason::UncoveredRange;
-            return false;
-        }
-
-        if (query_end > span_end)
-        {
-            reason = UnresolvedDeviceAddressUseSiteReason::CrossSpanBoundary;
-            return false;
-        }
-
-        switch (span.type)
-        {
-            case ProvenanceRootType::FillMemory:
-            case ProvenanceRootType::UpdateBuffer:
-            case ProvenanceRootType::PushConstants:
-                out.type                = span.type;
-                out.root.source_index   = span.root.source_index;
-                out.root.payload_offset = span.root.payload_offset + (query_begin - span_begin);
-                out.size                = query_size;
-                return true;
-            default:
-                reason = UnresolvedDeviceAddressUseSiteReason::UnsupportedRootType;
-                return false;
-        }
+    const ProvenanceSpan& span       = *span_iter;
+    const uint64_t        span_begin = span.offset;
+    const uint64_t        span_end   = span_begin + span.size;
+    if (query_begin >= span_end)
+    {
+        reason = UnresolvedDeviceAddressUseSiteReason::UncoveredRange;
+        return false;
+    }
+    if (query_end > span_end)
+    {
+        reason = UnresolvedDeviceAddressUseSiteReason::CrossSpanBoundary;
+        return false;
     }
 
-    reason = UnresolvedDeviceAddressUseSiteReason::UncoveredRange;
-    return false;
+    switch (span.type)
+    {
+        case ProvenanceRootType::FillMemory:
+        case ProvenanceRootType::UpdateBuffer:
+        case ProvenanceRootType::PushConstants:
+            out.type                = span.type;
+            out.root.source_index   = span.root.source_index;
+            out.root.payload_offset = span.root.payload_offset + (query_begin - span_begin);
+            out.size                = query_size;
+            return true;
+        default:
+            reason = UnresolvedDeviceAddressUseSiteReason::UnsupportedRootType;
+            return false;
+    }
 }
 
 void FlattenProvenanceInfoForSpan(ProvenanceInfo& info, const ProvenanceSpan& write_span)
@@ -88,57 +87,68 @@ void FlattenProvenanceInfoForSpan(ProvenanceInfo& info, const ProvenanceSpan& wr
         return;
     }
 
-    const auto&                 old_spans = info.spans;
+    const auto& old_spans = info.spans;
+
     std::vector<ProvenanceSpan> new_spans;
     new_spans.reserve(old_spans.size() + 2);
     const uint64_t write_begin = write_span.offset;
     const uint64_t write_end   = write_begin + write_span.size;
-    bool           inserted    = false;
 
-    auto append_new_span = [&]() {
-        if (inserted)
-        {
-            return;
-        }
+    size_t span_index = 0;
 
-        AppendProvenanceSpan(new_spans, write_span);
-        inserted = true;
-    };
-
-    for (const auto& span : old_spans)
+    // Copy the prefix spans before the write range.
+    while (span_index < old_spans.size())
     {
-        const uint64_t old_begin = span.offset;
-        const uint64_t old_end   = old_begin + span.size;
+        const ProvenanceSpan& old_span = old_spans[span_index];
+        const uint64_t        old_end  = old_span.offset + old_span.size;
 
-        if (old_end <= write_begin)
+        if (old_end > write_begin)
         {
-            AppendProvenanceSpan(new_spans, span);
-            continue;
+            break;
         }
+        ++span_index;
+    }
+    new_spans.insert(new_spans.end(), old_spans.begin(), old_spans.begin() + span_index);
 
-        if (old_begin >= write_end)
-        {
-            append_new_span();
-            AppendProvenanceSpan(new_spans, span);
-            continue;
-        }
-
+    // Preserve the left residual of the first overlapped span.
+    if (span_index < old_spans.size())
+    {
+        const ProvenanceSpan& old_span  = old_spans[span_index];
+        const uint64_t        old_begin = old_span.offset;
         if (old_begin < write_begin)
         {
-            AppendProvenanceSpan(new_spans, ProvenanceSpan{ old_begin, write_begin - old_begin, span.type, span.root });
-        }
-
-        append_new_span();
-
-        if (write_end < old_end)
-        {
-            ProvenanceRootKey right_root = span.root;
-            right_root.payload_offset += (write_end - old_begin);
-            AppendProvenanceSpan(new_spans, ProvenanceSpan{ write_end, old_end - write_end, span.type, right_root });
+            AppendProvenanceSpan(new_spans,
+                                 ProvenanceSpan{ old_begin, write_begin - old_begin, old_span.type, old_span.root });
         }
     }
 
-    append_new_span();
+    AppendProvenanceSpan(new_spans, write_span);
+
+    // Discard the overlap window and preserve its right residual, if any.
+    while (span_index < old_spans.size() && old_spans[span_index].offset < write_end)
+    {
+        const ProvenanceSpan& old_span  = old_spans[span_index];
+        const uint64_t        old_begin = old_span.offset;
+        const uint64_t        old_end   = old_begin + old_span.size;
+        ++span_index;
+
+        if (write_end < old_end)
+        {
+            ProvenanceRootKey right_root = old_span.root;
+            right_root.payload_offset += (write_end - old_begin);
+            AppendProvenanceSpan(new_spans, { write_end, old_end - write_end, old_span.type, right_root });
+            break;
+        }
+    }
+
+    // Merge the suffix boundary, then copy the remaining canonical suffix.
+    if (span_index < old_spans.size())
+    {
+        AppendProvenanceSpan(new_spans, old_spans[span_index]);
+        ++span_index;
+        new_spans.insert(new_spans.end(), old_spans.begin() + span_index, old_spans.end());
+    }
+
     info.spans = std::move(new_spans);
 }
 
@@ -219,6 +229,177 @@ void ClearProvenanceInfoRange(ProvenanceInfo& info, uint64_t offset, uint64_t si
     info.spans = std::move(new_spans);
 }
 
+void ClearProvenanceInfoForByteRanges(ProvenanceInfo& info, std::span<const ByteRange> byte_ranges)
+{
+    if (info.spans.empty() || byte_ranges.empty())
+    {
+        return;
+    }
+
+    std::vector<ProvenanceSpan> old_spans = std::move(info.spans);
+    std::vector<ProvenanceSpan> preserved_spans;
+    preserved_spans.reserve(old_spans.size());
+
+    size_t clear_index = 0;
+    for (const ProvenanceSpan& old_span : old_spans)
+    {
+        const uint64_t old_begin = old_span.offset;
+        const uint64_t old_end   = old_begin + old_span.size;
+        while (clear_index < byte_ranges.size() &&
+               byte_ranges[clear_index].offset + byte_ranges[clear_index].size <= old_begin)
+        {
+            ++clear_index;
+        }
+
+        uint64_t keep_begin = old_begin;
+        size_t   scan_index = clear_index;
+        while (scan_index < byte_ranges.size())
+        {
+            const ByteRange& clear       = byte_ranges[scan_index];
+            const uint64_t   clear_begin = clear.offset;
+            const uint64_t   clear_end   = clear_begin + clear.size;
+            if (clear_begin >= old_end)
+            {
+                break;
+            }
+
+            if (keep_begin < clear_begin)
+            {
+                const uint64_t keep_end  = std::min(clear_begin, old_end);
+                auto           kept_root = old_span.root;
+                kept_root.payload_offset += keep_begin - old_begin;
+                AppendProvenanceSpan(preserved_spans, { keep_begin, keep_end - keep_begin, old_span.type, kept_root });
+            }
+
+            if (clear_end >= old_end)
+            {
+                keep_begin = old_end;
+                break;
+            }
+
+            keep_begin = std::max(keep_begin, clear_end);
+            ++scan_index;
+        }
+
+        clear_index = scan_index;
+        if (keep_begin < old_end)
+        {
+            auto kept_root = old_span.root;
+            kept_root.payload_offset += keep_begin - old_begin;
+            AppendProvenanceSpan(preserved_spans, { keep_begin, old_end - keep_begin, old_span.type, kept_root });
+        }
+    }
+
+    info.spans = std::move(preserved_spans);
+}
+
+void FlattenProvenanceInfoForRootWrites(ProvenanceInfo&                         info,
+                                        std::span<const ByteRange>              destination_ranges,
+                                        std::span<const RootWriteToBufferRange> root_writes)
+{
+    if (root_writes.empty())
+    {
+        ClearProvenanceInfoForByteRanges(info, destination_ranges);
+        return;
+    }
+
+    if (destination_ranges.size() == 1 && root_writes.size() == 1)
+    {
+        const ByteRange&              destination = destination_ranges.front();
+        const RootWriteToBufferRange& write       = root_writes.front();
+        if (write.size > 0 && destination.offset == write.offset && destination.size == write.size)
+        {
+            FlattenProvenanceInfoForSpan(info, { write.offset, write.size, write.type, write.root });
+            return;
+        }
+    }
+
+    std::vector<ProvenanceSpan> inserted_spans;
+    inserted_spans.reserve(root_writes.size());
+    for (const RootWriteToBufferRange& write : root_writes)
+    {
+        if (write.size > 0)
+        {
+            inserted_spans.push_back({ write.offset, write.size, write.type, write.root });
+        }
+    }
+    std::sort(inserted_spans.begin(), inserted_spans.end(), [](const ProvenanceSpan& lhs, const ProvenanceSpan& rhs) {
+        return lhs.offset < rhs.offset;
+    });
+
+    std::vector<ProvenanceSpan> old_spans = std::move(info.spans);
+    std::vector<ProvenanceSpan> new_spans;
+    new_spans.reserve(old_spans.size() + inserted_spans.size());
+
+    size_t clear_index    = 0;
+    size_t inserted_index = 0;
+
+    // Merge each preserved old fragment directly into the final result, inserting any preceding root writes first.
+    const auto append_preserved_span = [&](const ProvenanceSpan& span) {
+        while (inserted_index < inserted_spans.size() && inserted_spans[inserted_index].offset < span.offset)
+        {
+            AppendProvenanceSpan(new_spans, inserted_spans[inserted_index++]);
+        }
+        AppendProvenanceSpan(new_spans, span);
+    };
+
+    for (const ProvenanceSpan& old_span : old_spans)
+    {
+        const uint64_t old_begin = old_span.offset;
+        const uint64_t old_end   = old_begin + old_span.size;
+        while (clear_index < destination_ranges.size() &&
+               destination_ranges[clear_index].offset + destination_ranges[clear_index].size <= old_begin)
+        {
+            ++clear_index;
+        }
+
+        uint64_t keep_begin = old_begin;
+        size_t   scan_index = clear_index;
+        while (scan_index < destination_ranges.size())
+        {
+            const ByteRange& clear       = destination_ranges[scan_index];
+            const uint64_t   clear_begin = clear.offset;
+            const uint64_t   clear_end   = clear_begin + clear.size;
+            if (clear_begin >= old_end)
+            {
+                break;
+            }
+
+            if (keep_begin < clear_begin)
+            {
+                const uint64_t keep_end = std::min(clear_begin, old_end);
+                auto           root     = old_span.root;
+                root.payload_offset += keep_begin - old_begin;
+                append_preserved_span({ keep_begin, keep_end - keep_begin, old_span.type, root });
+            }
+
+            if (clear_end >= old_end)
+            {
+                keep_begin = old_end;
+                break;
+            }
+
+            keep_begin = std::max(keep_begin, clear_end);
+            ++scan_index;
+        }
+
+        clear_index = scan_index;
+        if (keep_begin < old_end)
+        {
+            auto root = old_span.root;
+            root.payload_offset += keep_begin - old_begin;
+            append_preserved_span({ keep_begin, old_end - keep_begin, old_span.type, root });
+        }
+    }
+
+    while (inserted_index < inserted_spans.size())
+    {
+        AppendProvenanceSpan(new_spans, inserted_spans[inserted_index++]);
+    }
+
+    info.spans = std::move(new_spans);
+}
+
 void ProvenanceTracker::Reset()
 {
     buffer_provenance_entries_.clear();
@@ -236,6 +417,18 @@ void ProvenanceTracker::ClearBufferProvenanceRange(format::HandleId buffer, uint
     ClearProvenanceInfoRange(info_iter->second, offset, size);
 }
 
+void ProvenanceTracker::ClearBufferProvenanceForByteRanges(format::HandleId           buffer,
+                                                           std::span<const ByteRange> byte_ranges)
+{
+    const auto info_iter = buffer_provenance_entries_.find(buffer);
+    if (info_iter == buffer_provenance_entries_.end())
+    {
+        return;
+    }
+
+    ClearProvenanceInfoForByteRanges(info_iter->second, byte_ranges);
+}
+
 void ProvenanceTracker::ClearPushConstantProvenance(format::HandleId command_buffer)
 {
     push_constant_provenance_entries_[command_buffer].spans.clear();
@@ -250,6 +443,26 @@ void ProvenanceTracker::FlattenBufferProvenanceForRootWrite(const RootWriteToBuf
 {
     FlattenProvenanceInfoForSpan(buffer_provenance_entries_[write.buffer],
                                  ProvenanceSpan{ write.offset, write.size, write.type, write.root });
+}
+
+void ProvenanceTracker::FlattenBufferProvenanceForRootWrites(format::HandleId                        destination_buffer,
+                                                             std::span<const ByteRange>              destination_ranges,
+                                                             std::span<const RootWriteToBufferRange> root_writes)
+{
+    auto destination_info_iter = buffer_provenance_entries_.find(destination_buffer);
+    if (destination_info_iter == buffer_provenance_entries_.end())
+    {
+        if (root_writes.empty())
+        {
+            return;
+        }
+        ProvenanceInfo info;
+        FlattenProvenanceInfoForRootWrites(info, destination_ranges, root_writes);
+        buffer_provenance_entries_.emplace(destination_buffer, std::move(info));
+        return;
+    }
+
+    FlattenProvenanceInfoForRootWrites(destination_info_iter->second, destination_ranges, root_writes);
 }
 
 void ProvenanceTracker::FlattenPushConstantProvenanceForWrite(format::HandleId         command_buffer,
@@ -315,26 +528,64 @@ std::vector<RootWriteToBufferRange> ProvenanceTracker::BuildRootWritesFromBuffer
     return writes;
 }
 
-std::vector<RootWriteToBufferRange> ProvenanceTracker::BuildRootWritesFromCopyRegions(
-    format::HandleId src_buffer, format::HandleId dst_buffer, const std::vector<VkBufferCopy>& regions)
+std::vector<RootWriteToBufferRange>
+ProvenanceTracker::BuildRootWritesFromBufferElementSpan(const StridedBufferElementSpan& source,
+                                                        const StridedBufferElementSpan& destination) const
 {
     std::vector<RootWriteToBufferRange> writes;
 
-    for (const auto& region : regions)
+    const auto source_info_iter = buffer_provenance_entries_.find(source.buffer);
+    if (source_info_iter == buffer_provenance_entries_.end() || source_info_iter->second.spans.empty())
     {
-        if (region.size == 0)
-        {
-            continue;
-        }
-
-        auto& dst_info = buffer_provenance_entries_[dst_buffer];
-        ClearProvenanceInfoRange(dst_info, region.dstOffset, region.size);
-
-        auto region_writes =
-            BuildRootWritesFromBufferRange(src_buffer, region.srcOffset, dst_buffer, region.dstOffset, region.size);
-        writes.insert(writes.end(), region_writes.begin(), region_writes.end());
+        return writes;
     }
 
+    const auto& source_spans = source_info_iter->second.spans;
+    size_t      span_index   = 0;
+    for (uint64_t address_index = 0; address_index < source.count; ++address_index)
+    {
+        // Visit source slots in ascending buffer-offset order so source_spans can be swept once. A negative source
+        // stride reverses address order relative to ordinal order; using the recovered ordinal preserves the original
+        // source-to-destination element mapping.
+        const uint64_t     ordinal      = source.byte_stride < 0 ? source.count - 1 - address_index : address_index;
+        const VkDeviceSize source_begin = GetSpanElementOffset(source, ordinal);
+        const VkDeviceSize source_end   = source_begin + source.element_size;
+        const VkDeviceSize destination_begin = GetSpanElementOffset(destination, ordinal);
+
+        // Discard source provenance spans that end before this slot. Because source slots are visited in address
+        // order, this cursor never moves backward.
+        while (span_index < source_spans.size() &&
+               source_spans[span_index].offset + source_spans[span_index].size <= source_begin)
+        {
+            ++span_index;
+        }
+
+        for (size_t current_span = span_index; current_span < source_spans.size(); ++current_span)
+        {
+            const ProvenanceSpan& span = source_spans[current_span];
+            if (span.offset >= source_end)
+            {
+                break;
+            }
+
+            const uint64_t overlap_begin = std::max(source_begin, span.offset);
+            const uint64_t overlap_end   = std::min(source_end, span.offset + span.size);
+            if (overlap_begin >= overlap_end)
+            {
+                continue;
+            }
+
+            ProvenanceRootKey root = span.root;
+            root.payload_offset += overlap_begin - span.offset;
+
+            // Preserve the overlap's byte offset within the element while translating it to the destination slot.
+            writes.push_back({ destination.buffer,
+                               destination_begin + overlap_begin - source_begin,
+                               overlap_end - overlap_begin,
+                               span.type,
+                               root });
+        }
+    }
     return writes;
 }
 
