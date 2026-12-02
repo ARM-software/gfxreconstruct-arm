@@ -43,6 +43,11 @@ class Dx12ObjectScanningConsumerBase : public Dx12Consumer
         referenced_objects_.AddObjectWithCreator(object_id, block_index, call_id);
     }
 
+    void AddObjectAlias(format::HandleId object_id, format::HandleId alias_id)
+    {
+        referenced_objects_.AddObjectAlias(object_id, alias_id);
+    }
+
     void AddObjectStoreBlock(format::HandleId object_id, uint64_t store_block_index)
     {
         referenced_objects_.AddObjectStoreBlock(object_id, store_block_index);

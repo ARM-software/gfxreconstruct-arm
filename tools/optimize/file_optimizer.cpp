@@ -173,6 +173,7 @@ bool FileOptimizer::FilterMethodCall(const decode::MethodCallArgs& args) const
     // Only a subset of blocks can be filtered out...
     if (api_call_id == format::ApiCallId::ApiCall_ID3D12Device_CreateGraphicsPipelineState ||
         api_call_id == format::ApiCallId::ApiCall_ID3D12Device_CreateComputePipelineState ||
+        api_call_id == format::ApiCallId::ApiCall_ID3D12Device2_CreatePipelineState ||
         api_call_id == format::ApiCallId::ApiCall_ID3D12PipelineLibrary_StorePipeline)
     {
         // If the buffer is in the unused list, omit the call block from the file.

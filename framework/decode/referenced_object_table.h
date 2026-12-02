@@ -37,6 +37,7 @@ struct UnreferencedPsoCreationCalls
 {
     uint64_t graphics_pso_creation_calls{ 0 };
     uint64_t compute_pso_creation_calls{ 0 };
+    uint64_t pipeline_state_creation_calls{ 0 };
     uint64_t storepipeline_calls{ 0 };
 };
 
@@ -46,6 +47,8 @@ class ReferencedObjectTable
 {
   public:
     void AddObjectWithCreator(format::HandleId object_id, uint64_t block_index, format::ApiCallId call_id);
+
+    void AddObjectAlias(format::HandleId object_id, format::HandleId alias_id);
 
     void AddObjectStoreBlock(format::HandleId object_id, uint64_t store_block_index);
 

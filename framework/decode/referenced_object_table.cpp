@@ -41,6 +41,18 @@ void ReferencedObjectTable::AddObjectWithCreator(format::HandleId  object_id,
     }
 }
 
+void ReferencedObjectTable::AddObjectAlias(format::HandleId object_id, format::HandleId alias_id)
+{
+    if ((alias_id != format::kNullHandleId) && (alias_id != object_id))
+    {
+        auto object_entry = objects_.find(object_id);
+        if (object_entry != objects_.end())
+        {
+            objects_.emplace(alias_id, object_entry->second);
+        }
+    }
+}
+
 void ReferencedObjectTable::AddObjectStoreBlock(format::HandleId object_id, uint64_t store_block_index)
 {
     auto object_entry = objects_.find(object_id);
@@ -71,30 +83,34 @@ void ReferencedObjectTable::GetUnreferencedObjectCreationBlocks(std::unordered_s
     if (unreferenced_blocks != nullptr && calls_info != nullptr)
     {
         *calls_info = {};
-        for (auto object_entry : objects_)
+        for (const auto& object_entry : objects_)
         {
             if (!(object_entry.second->used))
             {
-                unreferenced_blocks->insert(object_entry.second->block_index);
-                switch (object_entry.second->creator_call_id)
+                if (unreferenced_blocks->insert(object_entry.second->block_index).second)
                 {
-                    case format::ApiCallId::ApiCall_ID3D12Device_CreateGraphicsPipelineState:
-                        calls_info->graphics_pso_creation_calls++;
-                        break;
-                    case format::ApiCallId::ApiCall_ID3D12Device_CreateComputePipelineState:
-                        calls_info->compute_pso_creation_calls++;
-                        break;
-                    default:
-                        GFXRECON_LOG_WARNING("Creation function ID %u is not expected",
-                                             object_entry.second->creator_call_id);
-                        break;
-                }
-                if (object_entry.second->store_block_indices.size() != 0)
-                {
+                    switch (object_entry.second->creator_call_id)
+                    {
+                        case format::ApiCallId::ApiCall_ID3D12Device_CreateGraphicsPipelineState:
+                            calls_info->graphics_pso_creation_calls++;
+                            break;
+                        case format::ApiCallId::ApiCall_ID3D12Device_CreateComputePipelineState:
+                            calls_info->compute_pso_creation_calls++;
+                            break;
+                        case format::ApiCallId::ApiCall_ID3D12Device2_CreatePipelineState:
+                            calls_info->pipeline_state_creation_calls++;
+                            break;
+                        default:
+                            GFXRECON_LOG_WARNING("Creation function ID %u is not expected",
+                                                 object_entry.second->creator_call_id);
+                            break;
+                    }
                     for (auto index_entry : object_entry.second->store_block_indices)
                     {
-                        unreferenced_blocks->insert(index_entry);
-                        calls_info->storepipeline_calls++;
+                        if (unreferenced_blocks->insert(index_entry).second)
+                        {
+                            calls_info->storepipeline_calls++;
+                        }
                     }
                 }
             }

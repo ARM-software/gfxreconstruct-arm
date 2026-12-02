@@ -34,10 +34,40 @@ class Dx12ObjectScanningConsumer : public Dx12ObjectScanningConsumerBase
     Dx12ObjectScanningConsumer() {}
     virtual ~Dx12ObjectScanningConsumer() override {}
 
+    virtual void Process_IUnknown_QueryInterface(const ApiCallInfo&           call_info,
+                                                 format::HandleId             object_id,
+                                                 HRESULT                      return_value,
+                                                 Decoded_GUID                 riid,
+                                                 HandlePointerDecoder<void*>* ppvObject) override;
+
+    virtual void Process_ID3D12Object_SetPrivateDataInterface(const ApiCallInfo& call_info,
+                                                              format::HandleId   object_id,
+                                                              HRESULT            return_value,
+                                                              Decoded_GUID       guid,
+                                                              format::HandleId   pData) override;
+
+    virtual void Process_ID3D12DeviceChild_GetDevice(const ApiCallInfo&           call_info,
+                                                     format::HandleId             object_id,
+                                                     HRESULT                      return_value,
+                                                     Decoded_GUID                 riid,
+                                                     HandlePointerDecoder<void*>* ppvDevice) override;
+
+    virtual void Process_ID3D12PageableTools_GetAllocation(
+        const ApiCallInfo&                                             call_info,
+        format::HandleId                                               object_id,
+        HRESULT                                                        return_value,
+        StructPointerDecoder<Decoded_D3D12_GPU_VIRTUAL_ADDRESS_RANGE>* pAllocation) override;
+
     virtual void Process_ID3D12PipelineState_GetCachedBlob(const ApiCallInfo&                 call_info,
                                                            format::HandleId                   object_id,
                                                            HRESULT                            return_value,
                                                            HandlePointerDecoder<ID3D10Blob*>* ppBlob);
+
+    virtual void Process_ID3D12PipelineState1_GetRootSignature(const ApiCallInfo&           call_info,
+                                                               format::HandleId             object_id,
+                                                               HRESULT                      return_value,
+                                                               Decoded_GUID                 riid,
+                                                               HandlePointerDecoder<void*>* ppvRootSignature) override;
 
     virtual void Process_ID3D12GraphicsCommandList_ClearState(const ApiCallInfo& call_info,
                                                               format::HandleId   object_id,
@@ -83,6 +113,14 @@ class Dx12ObjectScanningConsumer : public Dx12ObjectScanningConsumerBase
         Decoded_GUID                                                     riid,
         HandlePointerDecoder<void*>*                                     ppPipelineState);
 
+    virtual void
+    Process_ID3D12Device2_CreatePipelineState(const ApiCallInfo& call_info,
+                                              format::HandleId   object_id,
+                                              HRESULT            return_value,
+                                              StructPointerDecoder<Decoded_D3D12_PIPELINE_STATE_STREAM_DESC>* pDesc,
+                                              Decoded_GUID                                                    riid,
+                                              HandlePointerDecoder<void*>* ppPipelineState) override;
+
     virtual void Process_ID3D12PipelineLibrary_StorePipeline(const ApiCallInfo& call_info,
                                                              format::HandleId   object_id,
                                                              HRESULT            return_value,
@@ -100,6 +138,23 @@ class Dx12ObjectScanningConsumer : public Dx12ObjectScanningConsumerBase
                                                    HRESULT                                return_value,
                                                    UINT                                   NumObjects,
                                                    HandlePointerDecoder<ID3D12Pageable*>* ppObjects);
+
+    virtual void
+    Process_ID3D12Device1_SetResidencyPriority(const ApiCallInfo&                        call_info,
+                                               format::HandleId                          object_id,
+                                               HRESULT                                   return_value,
+                                               UINT                                      NumObjects,
+                                               HandlePointerDecoder<ID3D12Pageable*>*    ppObjects,
+                                               PointerDecoder<D3D12_RESIDENCY_PRIORITY>* pPriorities) override;
+
+    virtual void Process_ID3D12Device3_EnqueueMakeResident(const ApiCallInfo&                     call_info,
+                                                           format::HandleId                       object_id,
+                                                           HRESULT                                return_value,
+                                                           D3D12_RESIDENCY_FLAGS                  Flags,
+                                                           UINT                                   NumObjects,
+                                                           HandlePointerDecoder<ID3D12Pageable*>* ppObjects,
+                                                           format::HandleId                       pFenceToSignal,
+                                                           UINT64 FenceValueToSignal) override;
 
     virtual void Process_ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(
         const ApiCallInfo&                                                                call_info,
@@ -134,6 +189,9 @@ class Dx12ObjectScanningConsumer : public Dx12ObjectScanningConsumerBase
                                                                    UINT64             ArgumentBufferOffset,
                                                                    format::HandleId   pCountBuffer,
                                                                    UINT64             CountBufferOffset) override;
+
+  private:
+    void MarkObjectsReferenced(UINT num_objects, const HandlePointerDecoder<ID3D12Pageable*>* pp_objects);
 };
 
 GFXRECON_END_NAMESPACE(decode)

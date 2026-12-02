@@ -334,6 +334,30 @@ bool GetDx12OptimizationInfo(const std::string&               input_filename,
     return ref_scan_result || dxr_scan_result;
 }
 
+static void LogUnreferencedPsoCalls(uint64_t total_calls, const decode::UnreferencedPsoCreationCalls& calls_info)
+{
+    GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " unused PSO related calls.", total_calls);
+    if (calls_info.graphics_pso_creation_calls > 0)
+    {
+        GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " CreateGraphicsPipelineState() calls.",
+                               calls_info.graphics_pso_creation_calls);
+    }
+    if (calls_info.compute_pso_creation_calls > 0)
+    {
+        GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " CreateComputePipelineState() calls.",
+                               calls_info.compute_pso_creation_calls);
+    }
+    if (calls_info.pipeline_state_creation_calls > 0)
+    {
+        GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " CreatePipelineState() calls.",
+                               calls_info.pipeline_state_creation_calls);
+    }
+    if (calls_info.storepipeline_calls > 0)
+    {
+        GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " StorePipeline() calls.", calls_info.storepipeline_calls);
+    }
+}
+
 bool ApplyDx12OptimizationInfo(const std::string&                     input_filename,
                                const std::string&                     output_filename,
                                const decode::Dx12OptimizationOptions& options,
@@ -348,24 +372,7 @@ bool ApplyDx12OptimizationInfo(const std::string&                     input_file
         if (!info.unreferenced_blocks.empty())
         {
             found_optimization_data = true;
-
-            const auto& calls_info = info.calls_info;
-
-            GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " unused PSO related calls.", info.unreferenced_blocks.size());
-            if (calls_info.graphics_pso_creation_calls > 0)
-            {
-                GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " CreateGraphicsPipelineState() calls.",
-                                       calls_info.graphics_pso_creation_calls);
-            }
-            if (calls_info.compute_pso_creation_calls > 0)
-            {
-                GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " CreateComputePipelineState() calls.",
-                                       calls_info.compute_pso_creation_calls);
-            }
-            if (calls_info.storepipeline_calls > 0)
-            {
-                GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " StorePipeline() calls.", calls_info.storepipeline_calls);
-            }
+            LogUnreferencedPsoCalls(info.unreferenced_blocks.size(), info.calls_info);
         }
         else
         {
@@ -529,8 +536,7 @@ GetDx12OptimizationData(const std::string& input_filename, const decode::Dx12Opt
         {
             resource_consumer.GetReferencedResourceIds(nullptr, &result->unreferenced_ids);
             pso_consumer.GetUnreferencedObjectCreationBlocks(&result->unreferenced_blocks, &result->calls_info);
-            GFXRECON_WRITE_CONSOLE("Removing %" PRIu64 " unused PSO related calls.",
-                                   result->unreferenced_blocks.size());
+            LogUnreferencedPsoCalls(result->unreferenced_blocks.size(), result->calls_info);
         }
         if (redundancy_modifier_consumer->CanOptimize() && !options.no_default)
         {

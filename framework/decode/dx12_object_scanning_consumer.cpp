@@ -24,13 +24,66 @@
 
 #include "decode/custom_dx12_struct_object_mappers.h"
 #include "generated/generated_dx12_struct_object_mappers.h"
+
+#include <algorithm>
+
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
+
+void Dx12ObjectScanningConsumer::Process_IUnknown_QueryInterface(const ApiCallInfo&           call_info,
+                                                                 format::HandleId             object_id,
+                                                                 HRESULT                      return_value,
+                                                                 Decoded_GUID                 riid,
+                                                                 HandlePointerDecoder<void*>* ppvObject)
+{
+    if (SUCCEEDED(return_value) && (ppvObject != nullptr) && !ppvObject->IsNull() &&
+        (ppvObject->GetPointer() != nullptr))
+    {
+        AddObjectAlias(object_id, *ppvObject->GetPointer());
+    }
+}
+
+void Dx12ObjectScanningConsumer::Process_ID3D12Object_SetPrivateDataInterface(const ApiCallInfo& call_info,
+                                                                              format::HandleId   object_id,
+                                                                              HRESULT            return_value,
+                                                                              Decoded_GUID       guid,
+                                                                              format::HandleId   pData)
+{
+    MarkObjectReferenced(pData);
+}
+
+void Dx12ObjectScanningConsumer::Process_ID3D12DeviceChild_GetDevice(const ApiCallInfo&           call_info,
+                                                                     format::HandleId             object_id,
+                                                                     HRESULT                      return_value,
+                                                                     Decoded_GUID                 riid,
+                                                                     HandlePointerDecoder<void*>* ppvDevice)
+{
+    MarkObjectReferenced(object_id);
+}
+
+void Dx12ObjectScanningConsumer::Process_ID3D12PageableTools_GetAllocation(
+    const ApiCallInfo&                                             call_info,
+    format::HandleId                                               object_id,
+    HRESULT                                                        return_value,
+    StructPointerDecoder<Decoded_D3D12_GPU_VIRTUAL_ADDRESS_RANGE>* pAllocation)
+{
+    MarkObjectReferenced(object_id);
+}
 
 void Dx12ObjectScanningConsumer::Process_ID3D12PipelineState_GetCachedBlob(const ApiCallInfo& call_info,
                                                                            format::HandleId   object_id,
                                                                            HRESULT            return_value,
                                                                            HandlePointerDecoder<ID3D10Blob*>* ppBlob)
+{
+    MarkObjectReferenced(object_id);
+}
+
+void Dx12ObjectScanningConsumer::Process_ID3D12PipelineState1_GetRootSignature(
+    const ApiCallInfo&           call_info,
+    format::HandleId             object_id,
+    HRESULT                      return_value,
+    Decoded_GUID                 riid,
+    HandlePointerDecoder<void*>* ppvRootSignature)
 {
     MarkObjectReferenced(object_id);
 }
@@ -87,17 +140,27 @@ void Dx12ObjectScanningConsumer::Process_ID3D12GraphicsCommandList4_SetPipelineS
     MarkObjectReferenced(pStateObject);
 }
 
+void Dx12ObjectScanningConsumer::MarkObjectsReferenced(UINT                                         num_objects,
+                                                       const HandlePointerDecoder<ID3D12Pageable*>* pp_objects)
+{
+    if ((pp_objects != nullptr) && !pp_objects->IsNull() && (pp_objects->GetPointer() != nullptr))
+    {
+        const format::HandleId* handles = pp_objects->GetPointer();
+        const size_t            count   = std::min<size_t>(num_objects, pp_objects->GetLength());
+        for (size_t i = 0; i < count; ++i)
+        {
+            MarkObjectReferenced(handles[i]);
+        }
+    }
+}
+
 void Dx12ObjectScanningConsumer::Process_ID3D12Device_MakeResident(const ApiCallInfo&                     call_info,
                                                                    format::HandleId                       object_id,
                                                                    HRESULT                                return_value,
                                                                    UINT                                   NumObjects,
                                                                    HandlePointerDecoder<ID3D12Pageable*>* ppObjects)
 {
-    gfxrecon::format::HandleId* handles = const_cast<gfxrecon::format::HandleId*>(ppObjects->GetPointer());
-    for (UINT i = 0; i < NumObjects; ++i)
-    {
-        MarkObjectReferenced(handles[i]);
-    }
+    MarkObjectsReferenced(NumObjects, ppObjects);
 }
 
 void Dx12ObjectScanningConsumer::Process_ID3D12Device_Evict(const ApiCallInfo&                     call_info,
@@ -106,11 +169,31 @@ void Dx12ObjectScanningConsumer::Process_ID3D12Device_Evict(const ApiCallInfo&  
                                                             UINT                                   NumObjects,
                                                             HandlePointerDecoder<ID3D12Pageable*>* ppObjects)
 {
-    gfxrecon::format::HandleId* handles = const_cast<gfxrecon::format::HandleId*>(ppObjects->GetPointer());
-    for (UINT i = 0; i < NumObjects; ++i)
-    {
-        MarkObjectReferenced(handles[i]);
-    }
+    MarkObjectsReferenced(NumObjects, ppObjects);
+}
+
+void Dx12ObjectScanningConsumer::Process_ID3D12Device1_SetResidencyPriority(
+    const ApiCallInfo&                        call_info,
+    format::HandleId                          object_id,
+    HRESULT                                   return_value,
+    UINT                                      NumObjects,
+    HandlePointerDecoder<ID3D12Pageable*>*    ppObjects,
+    PointerDecoder<D3D12_RESIDENCY_PRIORITY>* pPriorities)
+{
+    MarkObjectsReferenced(NumObjects, ppObjects);
+}
+
+void Dx12ObjectScanningConsumer::Process_ID3D12Device3_EnqueueMakeResident(
+    const ApiCallInfo&                     call_info,
+    format::HandleId                       object_id,
+    HRESULT                                return_value,
+    D3D12_RESIDENCY_FLAGS                  Flags,
+    UINT                                   NumObjects,
+    HandlePointerDecoder<ID3D12Pageable*>* ppObjects,
+    format::HandleId                       pFenceToSignal,
+    UINT64                                 FenceValueToSignal)
+{
+    MarkObjectsReferenced(NumObjects, ppObjects);
 }
 
 void Dx12ObjectScanningConsumer::Process_ID3D12Device_CreateGraphicsPipelineState(
@@ -121,9 +204,13 @@ void Dx12ObjectScanningConsumer::Process_ID3D12Device_CreateGraphicsPipelineStat
     Decoded_GUID                                                      riid,
     HandlePointerDecoder<void*>*                                      ppPipelineState)
 {
-    format::HandleId* handle_ptr = const_cast<gfxrecon::format::HandleId*>(ppPipelineState->GetPointer());
-    AddObjectWithCreator(
-        *handle_ptr, GetCurrentBlockIndex(), format::ApiCallId::ApiCall_ID3D12Device_CreateGraphicsPipelineState);
+    if (SUCCEEDED(return_value) && (ppPipelineState != nullptr) && !ppPipelineState->IsNull() &&
+        (ppPipelineState->GetPointer() != nullptr))
+    {
+        AddObjectWithCreator(*ppPipelineState->GetPointer(),
+                             GetCurrentBlockIndex(),
+                             format::ApiCallId::ApiCall_ID3D12Device_CreateGraphicsPipelineState);
+    }
 }
 
 void Dx12ObjectScanningConsumer::Process_ID3D12Device_CreateComputePipelineState(
@@ -134,9 +221,30 @@ void Dx12ObjectScanningConsumer::Process_ID3D12Device_CreateComputePipelineState
     Decoded_GUID                                                     riid,
     HandlePointerDecoder<void*>*                                     ppPipelineState)
 {
-    format::HandleId* handle_ptr = const_cast<gfxrecon::format::HandleId*>(ppPipelineState->GetPointer());
-    AddObjectWithCreator(
-        *handle_ptr, GetCurrentBlockIndex(), format::ApiCallId::ApiCall_ID3D12Device_CreateComputePipelineState);
+    if (SUCCEEDED(return_value) && (ppPipelineState != nullptr) && !ppPipelineState->IsNull() &&
+        (ppPipelineState->GetPointer() != nullptr))
+    {
+        AddObjectWithCreator(*ppPipelineState->GetPointer(),
+                             GetCurrentBlockIndex(),
+                             format::ApiCallId::ApiCall_ID3D12Device_CreateComputePipelineState);
+    }
+}
+
+void Dx12ObjectScanningConsumer::Process_ID3D12Device2_CreatePipelineState(
+    const ApiCallInfo&                                              call_info,
+    format::HandleId                                                object_id,
+    HRESULT                                                         return_value,
+    StructPointerDecoder<Decoded_D3D12_PIPELINE_STATE_STREAM_DESC>* pDesc,
+    Decoded_GUID                                                    riid,
+    HandlePointerDecoder<void*>*                                    ppPipelineState)
+{
+    if (SUCCEEDED(return_value) && (ppPipelineState != nullptr) && !ppPipelineState->IsNull() &&
+        (ppPipelineState->GetPointer() != nullptr))
+    {
+        AddObjectWithCreator(*ppPipelineState->GetPointer(),
+                             GetCurrentBlockIndex(),
+                             format::ApiCallId::ApiCall_ID3D12Device2_CreatePipelineState);
+    }
 }
 
 void Dx12ObjectScanningConsumer::Process_ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(
