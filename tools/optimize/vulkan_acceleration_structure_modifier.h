@@ -41,6 +41,13 @@ class VulkanAccelerationStructureModifier : public util::VulkanModifierBase
 {
   public:
     bool CanOptimize() override { return true; }
+
+    void ProcessFixDeviceAddressCommand(const format::FixDeviceAddressCommandHeader&    header,
+                                        const std::vector<format::AddressLocationInfo>& infos) override;
+
+    void ProcessFixShaderGroupHandleCommand(const format::FixShaderGroupHandleCommandHeader&     header,
+                                            const std::vector<format::ShaderHandleLocationInfo>& infos) override;
+
     void
     ProcessAccelerationStructureCompactionDependencyCommand(format::HandleId                     parent,
                                                             const std::vector<format::HandleId>& children) override;

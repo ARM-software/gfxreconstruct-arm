@@ -123,6 +123,24 @@ void VulkanAccelerationStructureModifier::Process_vkGetAccelerationStructureDevi
     acceleration_structure_entries_[as_id].device_address = args.result;
 }
 
+void VulkanAccelerationStructureModifier::ProcessFixDeviceAddressCommand(
+    const format::FixDeviceAddressCommandHeader& header, const std::vector<format::AddressLocationInfo>& infos)
+{
+    if (IsModificationPass())
+    {
+        SetDeleteCurrentCall();
+    }
+}
+
+void VulkanAccelerationStructureModifier::ProcessFixShaderGroupHandleCommand(
+    const format::FixShaderGroupHandleCommandHeader& header, const std::vector<format::ShaderHandleLocationInfo>& infos)
+{
+    if (IsModificationPass())
+    {
+        SetDeleteCurrentCall();
+    }
+}
+
 void VulkanAccelerationStructureModifier::ProcessAccelerationStructureCompactionDependencyCommand(
     format::HandleId parent, const std::vector<format::HandleId>& children)
 {
@@ -324,6 +342,11 @@ void VulkanAccelerationStructureModifier::ProcessCreateAccelerationStructure(con
     {
         const BufferInfo& buffer_entry_current = buffer_entries_.find(created_object.buf_handle)->second;
         const BufferInfo& buffer_entry_donor   = buffer_entries_.find(donor_candidate_info.buf_handle)->second;
+
+        if (created_object.buf_handle == donor_candidate_info.buf_handle)
+        {
+            continue;
+        }
 
         if (buffer_entry_current.memory_handle_id != buffer_entry_donor.memory_handle_id)
         {

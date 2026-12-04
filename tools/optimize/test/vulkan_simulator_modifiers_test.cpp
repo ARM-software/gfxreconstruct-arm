@@ -34,24 +34,28 @@
 using namespace gfxrecon;
 using namespace gfxrecon::decode;
 
-TEST_CASE("AS processing replaces size queries while preserving address fixups", "[optimizer][as]")
+TEST_CASE("AS processing removes size queries and address fixups", "[optimizer][as]")
 {
     VulkanAccelerationStructureModifier         modifier;
     ApiCallInfo                                 call{};
     args::GetAccelerationStructureBuildSizesKHR sizes{};
     modifier.Process_vkGetAccelerationStructureBuildSizesKHR(call, sizes);
     CHECK_FALSE(modifier.GetDeleteCurrentCall());
-
-    encode::ParameterBuffer buffer;
-    modifier.SetParameterBuffer(&buffer);
-    modifier.Process_vkGetAccelerationStructureBuildSizesKHR(call, sizes);
-    CHECK(modifier.GetDeleteCurrentCall());
     format::FixDeviceAddressCommandHeader address{};
     modifier.ProcessFixDeviceAddressCommand(address, {});
     CHECK_FALSE(modifier.GetDeleteCurrentCall());
     format::FixShaderGroupHandleCommandHeader handle{};
     modifier.ProcessFixShaderGroupHandleCommand(handle, {});
     CHECK_FALSE(modifier.GetDeleteCurrentCall());
+
+    encode::ParameterBuffer buffer;
+    modifier.SetParameterBuffer(&buffer);
+    modifier.Process_vkGetAccelerationStructureBuildSizesKHR(call, sizes);
+    CHECK(modifier.GetDeleteCurrentCall());
+    modifier.ProcessFixDeviceAddressCommand(address, {});
+    CHECK(modifier.GetDeleteCurrentCall());
+    modifier.ProcessFixShaderGroupHandleCommand(handle, {});
+    CHECK(modifier.GetDeleteCurrentCall());
 }
 
 TEST_CASE("AS builds and compact copies emit replay preparation", "[optimizer][as]")
@@ -146,7 +150,7 @@ TEST_CASE("AS builds and compact copies emit replay preparation", "[optimizer][a
     std::vector<std::unique_ptr<util::CallModifierBase::NewCallData>> calls;
     modifier.Process_vkCreateAccelerationStructureKHR(call, source);
     modifier.AppendPreCalls(calls);
-    REQUIRE_FALSE(calls.empty());
+    REQUIRE(calls.size() == 1);
     CHECK(calls.back()->type == util::CallModifierBase::ApiCall);
     CHECK(calls.back()->call_id == format::ApiCallId::ApiCall_vkGetAccelerationStructureBuildSizesKHR);
     const auto*                                 data     = calls.back()->parameter_buffer.GetData();
@@ -172,7 +176,7 @@ TEST_CASE("AS builds and compact copies emit replay preparation", "[optimizer][a
     calls.clear();
     modifier.Process_vkCreateAccelerationStructureKHR(call, compact);
     modifier.AppendPreCalls(calls);
-    REQUIRE(calls.size() == 2);
+    REQUIRE(calls.size() == 1);
     const auto& dependency = calls.back();
     REQUIRE(dependency->type == util::CallModifierBase::MetaDataCall);
     REQUIRE(dependency->parameter_buffer.GetDataSize() >=
