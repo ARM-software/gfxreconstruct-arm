@@ -15530,9 +15530,10 @@ void Dx12ReplayConsumer::Process_IDXGIFactory_MakeWindowAssociation(
             replay_object,
             WindowHandle,
             Flags);
-        auto in_WindowHandle = static_cast<HWND>(PreProcessExternalObject(WindowHandle, format::ApiCallId::ApiCall_IDXGIFactory_MakeWindowAssociation, "IDXGIFactory_MakeWindowAssociation"));
-        auto replay_result = reinterpret_cast<IDXGIFactory*>(replay_object->object)->MakeWindowAssociation(in_WindowHandle,
-                                                                                                           Flags);
+        auto replay_result = OverrideMakeWindowAssociation(replay_object,
+                                                           return_value,
+                                                           WindowHandle,
+                                                           Flags);
         CheckReplayResult("IDXGIFactory_MakeWindowAssociation", return_value, replay_result);
         CustomReplayPostCall<format::ApiCallId::ApiCall_IDXGIFactory_MakeWindowAssociation>::Dispatch(
             this,

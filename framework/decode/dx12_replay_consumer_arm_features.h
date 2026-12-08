@@ -45,6 +45,8 @@ class Dx12ReplayConsumerArmFeatures
 
     void LogFrameDebugInfo();
 
+    static HRESULT MakeWindowAssociation(IDXGIFactory* factory, HWND window, UINT flags);
+
     bool SetVirtualSwapchainInitialIndex(DxObjectInfo* swapchain_info, uint32_t capture_index);
 
     UINT GetVirtualSwapchainCurrentBackBufferIndex(DxObjectInfo* swapchain_info, UINT capture_result);

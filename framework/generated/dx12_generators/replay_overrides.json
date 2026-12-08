@@ -139,7 +139,8 @@
       "DispatchGraph": "OverrideDispatchGraph"
     },    
     "IDXGIFactory": {
-      "CreateSwapChain": "OverrideCreateSwapChain"
+      "CreateSwapChain": "OverrideCreateSwapChain",
+      "MakeWindowAssociation": "OverrideMakeWindowAssociation"
     },
     "IDXGIFactory2": {
       "CreateSwapChain": "OverrideCreateSwapChain",

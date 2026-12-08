@@ -1222,6 +1222,16 @@ HRESULT Dx12ReplayConsumerArmFeatures::CreateSwapChainForOffscreen(DxObjectInfo*
     return S_OK;
 }
 
+HRESULT Dx12ReplayConsumerArmFeatures::MakeWindowAssociation(IDXGIFactory* factory, HWND window, UINT flags)
+{
+    // Replay has no application window callbacks to resize buffers after DXGI-initiated mode changes.
+    if (window != nullptr)
+    {
+        flags |= DXGI_MWA_NO_WINDOW_CHANGES;
+    }
+    return factory->MakeWindowAssociation(window, flags);
+}
+
 HRESULT Dx12ReplayConsumerArmFeatures::SetSwapchainInfo(DxObjectInfo*    info,
                                                         IDXGISwapChain*  replay_swapchain,
                                                         format::HandleId capture_id,
@@ -1237,6 +1247,21 @@ HRESULT Dx12ReplayConsumerArmFeatures::SetSwapchainInfo(DxObjectInfo*    info,
     if ((window == nullptr) && !windowless)
     {
         return S_OK;
+    }
+
+    if ((hwnd != nullptr) && !windowless && !offscreen)
+    {
+        Microsoft::WRL::ComPtr<IDXGIFactory> factory;
+        HRESULT                              result = replay_swapchain->GetParent(IID_PPV_ARGS(&factory));
+        if (SUCCEEDED(result))
+        {
+            result = MakeWindowAssociation(factory.Get(), hwnd, 0);
+        }
+        if (FAILED(result))
+        {
+            GFXRECON_LOG_ERROR("Failed to disable automatic DXGI window changes (HRESULT: 0x%08X)", result);
+            return result;
+        }
     }
 
     if (info == nullptr)

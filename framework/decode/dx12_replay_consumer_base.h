@@ -1003,6 +1003,11 @@ class Dx12ReplayConsumerBase : public Dx12Consumer
 
     HRESULT OverrideFenceSignal(DxObjectInfo* replay_object_info, HRESULT original_result, UINT64 value);
 
+    HRESULT OverrideMakeWindowAssociation(DxObjectInfo* replay_object_info,
+                                          HRESULT       original_result,
+                                          uint64_t      window_id,
+                                          UINT          flags);
+
     HRESULT OverrideGetBuffer(DxObjectInfo*                replay_object_info,
                               HRESULT                      original_result,
                               UINT                         buffer,

@@ -1376,6 +1376,19 @@ ULONG Dx12ReplayConsumerBase::OverrideRelease(DxObjectInfo* replay_object_info, 
     return object->Release();
 }
 
+HRESULT Dx12ReplayConsumerBase::OverrideMakeWindowAssociation(DxObjectInfo* replay_object_info,
+                                                              HRESULT       original_result,
+                                                              uint64_t      window_id,
+                                                              UINT          flags)
+{
+    GFXRECON_UNREFERENCED_PARAMETER(original_result);
+    auto window =
+        static_cast<HWND>(PreProcessExternalObject(window_id,
+                                                   format::ApiCallId::ApiCall_IDXGIFactory_MakeWindowAssociation,
+                                                   "IDXGIFactory_MakeWindowAssociation"));
+    return arm_features_->MakeWindowAssociation(static_cast<IDXGIFactory*>(replay_object_info->object), window, flags);
+}
+
 void Dx12ReplayConsumerBase::PrePresent(DxObjectInfo* swapchain_object_info, UINT flags)
 {
     if (flags & DXGI_PRESENT_TEST)
