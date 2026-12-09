@@ -336,10 +336,11 @@ Dx12RebindAllocator::GetReplayResourceDescAllocationInfo3(const D3D12_RESOURCE_D
 ULONG Dx12RebindAllocator::Release(IUnknown* object, format::HandleId object_id)
 {
     // The order of release is Resource->allocation->custom pool
-    if (resource_id_allocation_.find(object_id) != resource_id_allocation_.end())
+    auto alloc_iter = resource_id_allocation_.find(object_id);
+    if (alloc_iter != resource_id_allocation_.end())
     {
-        resource_id_allocation_[object_id] = nullptr;
-        resource_id_allocation_.erase(object_id);
+        alloc_iter->second.Reset();
+        resource_id_allocation_.erase(alloc_iter);
     }
 
     if (heap_id_offset_aliasing_allocation_.count(object_id))
@@ -493,7 +494,8 @@ HRESULT Dx12RebindAllocator::CreateCommittedResource(_In_ const D3D12_HEAP_PROPE
             if (SUCCEEDED(result))
             {
                 auto resource_id = *(ppvResource->GetPointer());
-                resource_id_allocation_.insert_or_assign(resource_id, std::move(allocation));
+                resource_id_allocation_.insert_or_assign(resource_id,
+                                                         ResourceAllocation{ nullptr, std::move(allocation) });
             }
         }
     }
@@ -520,7 +522,8 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource(format::HandleId              
 
     if (allocator_ != nullptr)
     {
-        bool should_use_committed =
+        ComPtr<D3D12MA::Pool> custom_pool = alloc_desc.CustomPool;
+        bool                  should_use_committed =
             enable_as_committed_ && ((InitialState & D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE) != 0);
         bool use_aliasing_path = (max_aliasing_size > 0) && !should_use_committed;
 
@@ -581,14 +584,15 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource(format::HandleId              
                 result = allocator_->AllocateMemory(&alloc_desc, &alloc_info, &allocation);
                 if (SUCCEEDED(result))
                 {
-                    offset_map[allocation_key] = allocation;
+                    offset_map[allocation_key] = ResourceAllocation{ custom_pool, allocation };
                     aliasing_alloc             = allocation.Get();
                 }
             }
             else
             {
                 result         = S_OK;
-                aliasing_alloc = offset_map[allocation_key].Get();
+                aliasing_alloc = offset_map[allocation_key].allocation.Get();
+                custom_pool    = offset_map[allocation_key].pool;
                 allocation     = aliasing_alloc;
             }
 
@@ -607,7 +611,8 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource(format::HandleId              
         if (SUCCEEDED(result))
         {
             auto resource_id = *(ppvResource->GetPointer());
-            resource_id_allocation_.insert_or_assign(resource_id, std::move(allocation));
+            resource_id_allocation_.insert_or_assign(
+                resource_id, ResourceAllocation{ std::move(custom_pool), std::move(allocation) });
         }
     }
 
@@ -697,7 +702,8 @@ HRESULT Dx12RebindAllocator::CreateCommittedResource1(_In_ const D3D12_HEAP_PROP
             if (SUCCEEDED(result))
             {
                 auto resource_id = *(ppvResource->GetPointer());
-                resource_id_allocation_.insert_or_assign(resource_id, std::move(allocation));
+                resource_id_allocation_.insert_or_assign(resource_id,
+                                                         ResourceAllocation{ nullptr, std::move(allocation) });
             }
         }
     }
@@ -724,7 +730,8 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource1(format::HandleId             
 
     if (allocator_ != nullptr)
     {
-        bool should_use_committed =
+        ComPtr<D3D12MA::Pool> custom_pool = alloc_desc.CustomPool;
+        bool                  should_use_committed =
             enable_as_committed_ && ((InitialState & D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE) != 0);
         bool use_aliasing_path = (max_aliasing_size > 0) && !should_use_committed;
 
@@ -785,14 +792,15 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource1(format::HandleId             
                 result = allocator_->AllocateMemory(&alloc_desc, &alloc_info, &allocation);
                 if (SUCCEEDED(result))
                 {
-                    offset_map[allocation_key] = allocation;
+                    offset_map[allocation_key] = ResourceAllocation{ custom_pool, allocation };
                     aliasing_alloc             = allocation.Get();
                 }
             }
             else
             {
                 result         = S_OK;
-                aliasing_alloc = offset_map[allocation_key].Get();
+                aliasing_alloc = offset_map[allocation_key].allocation.Get();
+                custom_pool    = offset_map[allocation_key].pool;
                 allocation     = aliasing_alloc;
             }
 
@@ -811,7 +819,8 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource1(format::HandleId             
         if (SUCCEEDED(result))
         {
             auto resource_id = *(ppvResource->GetPointer());
-            resource_id_allocation_.insert_or_assign(resource_id, std::move(allocation));
+            resource_id_allocation_.insert_or_assign(
+                resource_id, ResourceAllocation{ std::move(custom_pool), std::move(allocation) });
         }
     }
 
@@ -907,7 +916,8 @@ HRESULT Dx12RebindAllocator::CreateCommittedResource2(_In_ const D3D12_HEAP_PROP
             if (SUCCEEDED(result))
             {
                 auto resource_id = *(ppvResource->GetPointer());
-                resource_id_allocation_.insert_or_assign(resource_id, std::move(allocation));
+                resource_id_allocation_.insert_or_assign(resource_id,
+                                                         ResourceAllocation{ nullptr, std::move(allocation) });
             }
         }
     }
@@ -937,7 +947,8 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource2(format::HandleId             
 
     if (allocator_ != nullptr)
     {
-        bool should_use_committed =
+        ComPtr<D3D12MA::Pool> custom_pool = alloc_desc.CustomPool;
+        bool                  should_use_committed =
             enable_as_committed_ && (resource_desc->Flags & D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE) != 0;
         bool use_aliasing_path = (max_aliasing_size > 0) && !should_use_committed;
 
@@ -1002,14 +1013,15 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource2(format::HandleId             
                 result = allocator_->AllocateMemory(&alloc_desc, &alloc_info, &allocation);
                 if (SUCCEEDED(result))
                 {
-                    offset_map[allocation_key] = allocation;
+                    offset_map[allocation_key] = ResourceAllocation{ custom_pool, allocation };
                     aliasing_alloc             = allocation.Get();
                 }
             }
             else
             {
                 result         = S_OK;
-                aliasing_alloc = offset_map[allocation_key].Get();
+                aliasing_alloc = offset_map[allocation_key].allocation.Get();
+                custom_pool    = offset_map[allocation_key].pool;
                 allocation     = aliasing_alloc;
             }
 
@@ -1030,7 +1042,8 @@ HRESULT Dx12RebindAllocator::CreatePlacedResource2(format::HandleId             
         if (SUCCEEDED(result))
         {
             auto resource_id = *(ppvResource->GetPointer());
-            resource_id_allocation_.insert_or_assign(resource_id, std::move(allocation));
+            resource_id_allocation_.insert_or_assign(
+                resource_id, ResourceAllocation{ std::move(custom_pool), std::move(allocation) });
         }
     }
 
@@ -1144,7 +1157,8 @@ HRESULT Dx12RebindAllocator::CreateCommittedResource3(_In_ const D3D12_HEAP_PROP
             if (SUCCEEDED(result))
             {
                 auto resource_id = *(ppvResource->GetPointer());
-                resource_id_allocation_.insert_or_assign(resource_id, std::move(allocation));
+                resource_id_allocation_.insert_or_assign(resource_id,
+                                                         ResourceAllocation{ nullptr, std::move(allocation) });
             }
         }
     }
@@ -1166,11 +1180,12 @@ HRESULT Dx12RebindAllocator::SetResidencyPriority(UINT                          
 
     for (UINT i = 0; i < NumObjects; i++)
     {
-        auto object = reinterpret_cast<ID3D12Resource*>(objects[i]);
-        if (resource_id_allocation_.find(object_ids[i]) != resource_id_allocation_.end())
+        auto object     = reinterpret_cast<ID3D12Resource*>(objects[i]);
+        auto alloc_iter = resource_id_allocation_.find(object_ids[i]);
+        if (alloc_iter != resource_id_allocation_.end())
         {
-            const auto allocation = resource_id_allocation_[object_ids[i]].Get();
-            if (allocation->GetHeap() != nullptr)
+            const auto allocation = alloc_iter->second.allocation.Get();
+            if ((allocation != nullptr) && (allocation->GetHeap() != nullptr))
             {
                 objects[i] = reinterpret_cast<ID3D12Pageable*>(allocation->GetHeap());
             }
@@ -1896,20 +1911,23 @@ bool Dx12RebindAllocator::IsAliasingResourcePairs(const format::HandleId resourc
     auto after_alloc  = resource_id_allocation_.find(resource_after_id);
     if ((before_alloc != resource_id_allocation_.end()) && (after_alloc != resource_id_allocation_.end()))
     {
-        if ((before_alloc->second->GetHeap() == nullptr) || (after_alloc->second->GetHeap() == nullptr))
+        auto* before = before_alloc->second.allocation.Get();
+        auto* after  = after_alloc->second.allocation.Get();
+        if ((before == nullptr) || (after == nullptr) || (before->GetHeap() == nullptr) ||
+            (after->GetHeap() == nullptr))
         {
             return false;
         }
 
-        if (before_alloc->second->GetHeap() != after_alloc->second->GetHeap())
+        if (before->GetHeap() != after->GetHeap())
         {
             return false;
         }
 
-        auto before_offset = before_alloc->second->GetOffset();
-        auto before_end    = before_alloc->second->GetOffset() + before_alloc->second->GetSize();
-        auto after_offset  = after_alloc->second->GetOffset();
-        auto after_end     = after_alloc->second->GetOffset() + after_alloc->second->GetSize();
+        auto before_offset = before->GetOffset();
+        auto before_end    = before->GetOffset() + before->GetSize();
+        auto after_offset  = after->GetOffset();
+        auto after_end     = after->GetOffset() + after->GetSize();
         if (before_offset == after_offset)
         {
             return true;

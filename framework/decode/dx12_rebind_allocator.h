@@ -245,15 +245,56 @@ class Dx12RebindAllocator : public Dx12ResourceAllocator
                                         D3D12MA::ALLOCATION_DESC& allocation_desc);
 
   private:
+    // Keep any custom D3D12MA::Pool alive until every Allocation referencing it is released.
+    struct ResourceAllocation
+    {
+        ComPtr<D3D12MA::Pool>       pool;
+        ComPtr<D3D12MA::Allocation> allocation;
+
+        ResourceAllocation() = default;
+        ResourceAllocation(ComPtr<D3D12MA::Pool> in_pool, ComPtr<D3D12MA::Allocation> in_allocation) :
+            pool(std::move(in_pool)), allocation(std::move(in_allocation))
+        {}
+
+        ResourceAllocation(const ResourceAllocation&)     = default;
+        ResourceAllocation(ResourceAllocation&&) noexcept = default;
+
+        ResourceAllocation& operator=(const ResourceAllocation& other)
+        {
+            if (this != &other)
+            {
+                allocation = other.allocation;
+                pool       = other.pool;
+            }
+            return *this;
+        }
+
+        ResourceAllocation& operator=(ResourceAllocation&& other) noexcept
+        {
+            if (this != &other)
+            {
+                allocation = std::move(other.allocation);
+                pool       = std::move(other.pool);
+            }
+            return *this;
+        }
+
+        void Reset()
+        {
+            allocation.Reset();
+            pool.Reset();
+        }
+    };
+
     ID3D12Device*              device_;
     ComPtr<D3D12MA::Allocator> allocator_;
     bool                       enable_as_committed_; // Cache for GFXRECON_ACCEL_STRUCT_COMMITTED env var
 
     // Keep whole-heap buffer allocations separate from per-offset texture allocations.
     using AliasingAllocationKey = std::pair<bool, UINT64>;
-    std::unordered_map<format::HandleId, std::map<AliasingAllocationKey, ComPtr<D3D12MA::Allocation>>>
+    std::unordered_map<format::HandleId, std::map<AliasingAllocationKey, ResourceAllocation>>
                                                                           heap_id_offset_aliasing_allocation_;
-    std::unordered_map<format::HandleId, ComPtr<D3D12MA::Allocation>>     resource_id_allocation_;
+    std::unordered_map<format::HandleId, ResourceAllocation>              resource_id_allocation_;
     std::unordered_map<format::HandleId, ComPtr<D3D12MA::Pool>>           heap_id_custom_pool_;
     std::unordered_map<format::HandleId, D3D12_HEAP_DESC>                 heap_id_desc_;
     std::unordered_map<format::HandleId, ComPtr<ID3D12Heap>>              heap_id_recreated_heap_;
