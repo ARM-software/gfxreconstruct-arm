@@ -2883,6 +2883,7 @@ HRESULT Dx12ReplayConsumerBase::OverrideCreateFence(DxObjectInfo*               
     if (SUCCEEDED(replay_result))
     {
         auto fence_info                 = std::make_unique<D3D12FenceInfo>();
+        fence_info->parent_id           = replay_object_info->capture_id;
         fence_info->last_signaled_value = initial_value;
 
         SetExtraInfo(fence, std::move(fence_info));
